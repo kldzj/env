@@ -13,6 +13,7 @@
     "dist/**/*"
   ],
   "bugs": "https://github.com/kldzj/env/issues",
+  "homepage": "https://github.com/kldzj/env",
   "repository": "https://github.com/kldzj/env",
   "author": {
     "name": "Nikolai Kolodziej",
