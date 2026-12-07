@@ -1,0 +1,427 @@
+// Compiled by `yarn test:types`, never run. Imports the package by its own name, so it checks the built .d.ts files.
+import {
+  EnvError,
+  parseEnv,
+  type BuiltinVar,
+  type CheckedDefinition,
+  type EnumVar,
+  type EnvDefinition,
+  type EnvIssue,
+  type ListVar,
+  type NumberVar,
+  type ParserVar,
+  type PortVar,
+  type SchemaVar,
+  type StandardSchemaV1,
+  type StringVar,
+  type VarDefinition,
+} from '@kldzj/env';
+// v1's type exports, as v1 users import them (Env is deprecated in favour of EnvDefinition)
+import type { Env, ParsedEnv, ParseEnvOptions } from '@kldzj/env';
+
+type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+type Expect<T extends true> = T;
+
+// v1's type test, unchanged
+const v1 = parseEnv(
+  {
+    STRING: { type: 'string' },
+    NUMBER: { type: 'number' },
+    BOOLEAN: { type: 'boolean' },
+    ARRAY: { type: 'array' },
+    OPTIONAL: { type: 'string', optional: true },
+    DEFAULT: { type: 'string', optional: true, default: 'foo' },
+    CUSTOM: { parser: (value) => new Date(value) },
+    CUSTOM_OPTIONAL: { parser: (value) => new Date(value), optional: true },
+  },
+  { env: { STRING: 'foo', NUMBER: '123', BOOLEAN: 'true', ARRAY: 'foo,bar,baz', CUSTOM: '2023-06-05' } },
+);
+export type V1 = [
+  Expect<Equals<typeof v1.STRING, string>>,
+  Expect<Equals<typeof v1.NUMBER, number>>,
+  Expect<Equals<typeof v1.BOOLEAN, boolean>>,
+  Expect<Equals<typeof v1.ARRAY, string[]>>,
+  Expect<Equals<typeof v1.OPTIONAL, string | undefined>>,
+  Expect<Equals<typeof v1.DEFAULT, string>>,
+  Expect<Equals<typeof v1.CUSTOM, Date>>,
+  Expect<Equals<typeof v1.CUSTOM_OPTIONAL, Date | undefined>>,
+];
+
+// v1 style: a definition annotated with Env, options with ParseEnvOptions
+const v1Definition: Env = {
+  STRING: { type: 'string' },
+  OPTIONAL: { type: 'string', optional: true },
+  CUSTOM: { parser: (value) => new Date(value) },
+};
+// v1 style, annotated with Env: a type next to a parser, whose parameter is a string (also on TypeScript 5)
+export const v1TypedParser: Env = {
+  START: {
+    type: 'string',
+    parser: (v) => {
+      type Param = Expect<Equals<typeof v, string>>;
+      return new Date(v);
+    },
+  },
+};
+const v1Options: ParseEnvOptions = { env: process.env };
+const v1Annotated: ParsedEnv<Env> = parseEnv(v1Definition, v1Options);
+export type V1Annotated = Expect<Equals<keyof typeof v1Annotated, string | number>>;
+
+// kldzj/zomboid-query: default without optional
+const zomboid = parseEnv({
+  SEARCH_CONCURRENCY: { type: 'number', default: 15 },
+  STEAM_MASTER_HOST: { type: 'string', default: 'hl2master.steampowered.com' },
+});
+export type Zomboid = [
+  Expect<Equals<typeof zomboid.SEARCH_CONCURRENCY, number>>,
+  Expect<Equals<typeof zomboid.STEAM_MASTER_HOST, string>>,
+];
+
+// kldzj/ohsotasty-next: a flat list of strings, one optional, read from process.env
+const ohsotasty = parseEnv(
+  { SITE_URL: { type: 'string' }, REVALIDATE_TOKEN: { type: 'string', optional: true } },
+  { env: process.env },
+);
+export type Ohsotasty = [
+  Expect<Equals<typeof ohsotasty.SITE_URL, string>>,
+  Expect<Equals<typeof ohsotasty.REVALIDATE_TOKEN, string | undefined>>,
+];
+
+// every built-in, and how optional and default combine
+declare const maybe: boolean;
+const all = parseEnv({
+  INTEGER: { type: 'integer' },
+  PORT: { type: 'port', default: 3000 },
+  URL: { type: 'url', secret: true },
+  LIST: { type: 'list', separator: ';' },
+  LIST_OPTIONAL: { type: 'list', optional: true },
+  LIST_DEFAULT: { type: 'list', default: ['a', 'b'] },
+  LOG_LEVEL: { type: 'enum', values: ['debug', 'info', 'warn'] },
+  LOG_DEFAULT: { type: 'enum', values: ['debug', 'info', 'warn'], default: 'info' },
+  LOG_OPTIONAL: { type: 'enum', values: ['debug', 'info'], optional: true },
+  JSON: { type: 'json' },
+  NOT_OPTIONAL: { type: 'number', optional: false },
+  BOTH: { type: 'boolean', optional: true, default: false },
+  MAYBE_OPTIONAL: { type: 'number', optional: maybe },
+  UNDEFINED_DEFAULT: { type: 'string', default: undefined },
+  SECRET_PARSER: { parser: (value) => value.length, secret: true },
+  // v1 passed the definition as a second argument; parsers that take it still compile
+  TWO_ARGS: { parser: (value, definition) => (definition.optional ? value : value.length) },
+  TWO_ARGS_OPTIONAL: { parser: (value, definition) => definition.secret === true || value, optional: true },
+});
+export type All = [
+  Expect<Equals<typeof all.INTEGER, number>>,
+  Expect<Equals<typeof all.PORT, number>>,
+  Expect<Equals<typeof all.URL, string>>,
+  Expect<Equals<typeof all.LIST, string[]>>,
+  Expect<Equals<typeof all.LIST_OPTIONAL, string[] | undefined>>,
+  Expect<Equals<typeof all.LIST_DEFAULT, string[]>>,
+  Expect<Equals<typeof all.LOG_LEVEL, 'debug' | 'info' | 'warn'>>,
+  Expect<Equals<typeof all.LOG_DEFAULT, 'debug' | 'info' | 'warn'>>,
+  Expect<Equals<typeof all.LOG_OPTIONAL, 'debug' | 'info' | undefined>>,
+  Expect<Equals<typeof all.JSON, unknown>>,
+  Expect<Equals<typeof all.NOT_OPTIONAL, number>>,
+  Expect<Equals<typeof all.BOTH, boolean>>,
+  Expect<Equals<typeof all.MAYBE_OPTIONAL, number | undefined>>,
+  Expect<Equals<typeof all.UNDEFINED_DEFAULT, string | undefined>>,
+  Expect<Equals<typeof all.SECRET_PARSER, number>>,
+  Expect<Equals<typeof all.TWO_ARGS, string | number>>,
+  Expect<Equals<typeof all.TWO_ARGS_OPTIONAL, string | true | undefined>>,
+];
+
+// a default next to a parser is returned as given (as in v1), so it has the parser's result type
+const parserDefault = parseEnv({
+  START: { parser: (value) => new Date(value), default: new Date(0) },
+  UNDEFINED_DEFAULT: { parser: (value) => value.length, default: undefined },
+});
+export type ParserDefault = [
+  Expect<Equals<typeof parserDefault.START, Date>>,
+  Expect<Equals<typeof parserDefault.UNDEFINED_DEFAULT, number | undefined>>,
+];
+
+// a definition annotated with the exported types is accepted
+const startVar: ParserVar<Date> = { parser: (value) => new Date(value) };
+const annotated = parseEnv({ START: startVar, PORT: { type: 'port' } satisfies PortVar });
+export type Annotated = [
+  Expect<Equals<typeof annotated.START, Date>>,
+  Expect<Equals<typeof annotated.PORT, number>>,
+];
+
+// the result type is exported for annotations, and its keys are readonly
+export type Mapped = Expect<
+  Equals<ParsedEnv<{ A: { type: 'number' }; B: { type: 'url'; optional: true } }>, { readonly A: number; readonly B: string | undefined }>
+>;
+// @ts-expect-error result keys are readonly
+zomboid.SEARCH_CONCURRENCY = 1;
+
+// @ts-expect-error unknown type
+parseEnv({ A: { type: 'nope' } });
+// @ts-expect-error an enum needs values
+parseEnv({ A: { type: 'enum' } });
+// @ts-expect-error a default has the variable's type
+parseEnv({ A: { type: 'number', default: '15' } });
+// @ts-expect-error a parser takes the raw string
+parseEnv({ A: { parser: (value: number) => value } });
+// @ts-expect-error not a definition
+parseEnv({ A: 'number' });
+
+// an enum's default must be one of its values (defaults are not checked at runtime, so the types are the guard)
+const level = parseEnv({ LOG_LEVEL: { type: 'enum', values: ['debug', 'info'], default: 'info' } });
+export type EnumDefault = Expect<Equals<typeof level.LOG_LEVEL, 'debug' | 'info'>>;
+// @ts-expect-error 'verbose' is not one of the values
+parseEnv({ LOG_LEVEL: { type: 'enum', values: ['debug', 'info'], default: 'verbose' } });
+const LEVELS = ['debug', 'info', 'warn'] as const;
+// @ts-expect-error also with values declared elsewhere
+parseEnv({ LOG_LEVEL: { type: 'enum', values: LEVELS, default: 'trace' } });
+// the check leaves the other variables' inference alone
+const mixed = parseEnv({
+  START: { parser: (value) => new Date(value) },
+  LOG_LEVEL: { type: 'enum', values: LEVELS, default: 'warn' },
+  PORT: { type: 'port', default: 3000 },
+});
+export type Mixed = [
+  Expect<Equals<typeof mixed.START, Date>>,
+  Expect<Equals<typeof mixed.LOG_LEVEL, 'debug' | 'info' | 'warn'>>,
+  Expect<Equals<typeof mixed.PORT, number>>,
+];
+// one mistake is reported where it is; the result stays indexable (with a parser, inference falls back to the
+// constraint), so uses elsewhere do not error too
+const broken = parseEnv({
+  START: { parser: (value) => new Date(value) },
+  // @ts-expect-error the only error: 'trace' is not one of the values
+  LOG_LEVEL: { type: 'enum', values: LEVELS, default: 'trace' },
+});
+export const brokenStart = broken.START;
+// a generic wrapper constrains its definition the same way
+function loadEnv<const D extends CheckedDefinition<D>>(definition: D) {
+  return parseEnv(definition, { env: {} });
+}
+const wrapped = loadEnv({ MODE: { type: 'enum', values: ['a', 'b'], default: 'a' }, N: { parser: (v) => v.length } });
+export type Wrapped = [Expect<Equals<typeof wrapped.MODE, 'a' | 'b'>>, Expect<Equals<typeof wrapped.N, number>>];
+// @ts-expect-error and keeps the check
+loadEnv({ MODE: { type: 'enum', values: ['a', 'b'], default: 'c' } });
+
+// a schema owns its default and optionality, and is not combined with a type or a parser (a definition error at runtime)
+declare const port: StandardSchemaV1<string | undefined, number>;
+const schemaVars = parseEnv(
+  { PORT: { schema: port }, SECRET_PORT: { schema: port, secret: true }, BARE: port, UNDEFINED_KEYS: { schema: port, default: undefined } },
+  { env: {} },
+);
+export type SchemaVars = [
+  Expect<Equals<typeof schemaVars.PORT, number>>,
+  Expect<Equals<typeof schemaVars.SECRET_PORT, number>>,
+  Expect<Equals<typeof schemaVars.BARE, number>>,
+  Expect<Equals<typeof schemaVars.UNDEFINED_KEYS, number>>,
+];
+export const schemaVar: SchemaVar = { schema: port, secret: true };
+// @ts-expect-error put the default in the schema
+parseEnv({ PORT: { schema: port, default: 3000 } });
+// @ts-expect-error make the schema optional
+parseEnv({ PORT: { schema: port, optional: true } });
+// @ts-expect-error a type and a schema
+parseEnv({ PORT: { schema: port, type: 'number' } });
+// @ts-expect-error a parser and a schema
+parseEnv({ PORT: { schema: port, parser: (value: string) => value } });
+// @ts-expect-error also in an annotated SchemaVar
+export const withDefault: SchemaVar = { schema: port, default: 3000 };
+// @ts-expect-error and in a definition annotated with the wide types (`{ type, schema }` there: see schemas.ts)
+export const schemaAndDefault: VarDefinition = { schema: port, default: 3000 };
+// @ts-expect-error optional next to a schema
+export const schemaAndOptional: EnvDefinition = { PORT: { schema: port, optional: true } };
+// @ts-expect-error a schema in an annotated built-in
+export const numberWithSchema: NumberVar = { type: 'number', schema: port };
+// the mistake is reported where it is; the other variables keep their types
+const schemaMixed = parseEnv({
+  START: { parser: (value) => new Date(value) },
+  // @ts-expect-error the only error
+  PORT: { schema: port, optional: true },
+  LEVEL: { type: 'enum', values: ['a', 'b'], default: 'a' },
+});
+export const schemaMixedStart = schemaMixed.START;
+// next to a parser with an untyped parameter too, the error is at the key that does not belong (not at `schema`)
+parseEnv({
+  START: { parser: (value) => new Date(value) },
+  PORT: {
+    schema: port,
+    // @ts-expect-error put the default in the schema
+    default: 3000,
+  },
+  LEVEL: {
+    schema: port,
+    // @ts-expect-error make the schema optional
+    optional: true,
+  },
+});
+
+// v1's { type, parser }: the parser decides the type (`type` is ignored, as in v1), and its parameter is a string,
+// also on TypeScript 5 (this file is compiled with TypeScript 5.0 and 5.9 too, under strict)
+const typedParser = parseEnv(
+  {
+    START: {
+      type: 'string',
+      parser: (v) => {
+        const value: string = v;
+        type Param = Expect<Equals<typeof v, string>>;
+        return new Date(value);
+      },
+    },
+    END: { type: 'string', parser: (v) => new Date(v), optional: true },
+    COUNT: { type: 'boolean', parser: (v) => v.length },
+    WITH_DEFINITION: { type: 'number', parser: (v, definition) => (definition.optional ? v : v.length) },
+  },
+  { env: {} },
+);
+export type TypedParser = [
+  Expect<Equals<typeof typedParser.START, Date>>,
+  Expect<Equals<typeof typedParser.END, Date | undefined>>,
+  Expect<Equals<typeof typedParser.COUNT, number>>,
+  Expect<Equals<typeof typedParser.WITH_DEFINITION, string | number>>,
+];
+
+// a key that the definition's kind does not have is an error at that key (the runtime ignores it, as v1 did)
+parseEnv({
+  A: {
+    type: 'string',
+    // @ts-expect-error misspelt `secret`
+    secrte: true,
+  },
+});
+// @ts-expect-error misspelt `default`
+parseEnv({ A: { type: 'port', defualt: 3000 } });
+// @ts-expect-error misspelt `optional`
+parseEnv({ A: { parser: (v) => v, optinal: true } });
+// @ts-expect-error `value` is not an enum's key (`default` is)
+parseEnv({ A: { type: 'enum', values: ['a'], value: 'a' } });
+// @ts-expect-error `separator` is a list's key, not a string's
+parseEnv({ A: { type: 'string', separator: ';' } });
+// @ts-expect-error `values` is an enum's key
+parseEnv({ A: { type: 'string', values: ['a'] } });
+// the mistake is reported where it is; the other variables keep their types
+const unknownKeyMixed = parseEnv({
+  START: { parser: (value) => new Date(value) },
+  // @ts-expect-error the only error
+  PORT: { type: 'port', defualt: 3000 },
+  LEVEL: { type: 'enum', values: ['a', 'b'], default: 'a' },
+});
+export const unknownKeyStart = unknownKeyMixed.START;
+
+// still compiling next to the check: wide definitions, annotated variables, unions, wrappers (an annotation keeps only
+// the interface's types, so an annotated optional variable is typed without `| undefined`)
+declare const wideDefinition: EnvDefinition;
+export const fromWideDefinition = parseEnv(wideDefinition);
+export function loadWide(definition: EnvDefinition) {
+  return parseEnv(definition);
+}
+declare const anyVar: VarDefinition;
+declare const anyBuiltin: BuiltinVar;
+declare const stringOrParser: StringVar | ParserVar<number>;
+declare const listOrEnum: ListVar | EnumVar<readonly ['a', 'b']>;
+const unions = parseEnv({
+  ANY: anyVar,
+  BUILTIN: anyBuiltin,
+  STRING_OR_PARSER: stringOrParser,
+  LIST_OR_ENUM: listOrEnum,
+});
+export type Unions = [
+  Expect<Equals<typeof unions.STRING_OR_PARSER, string | number>>,
+  Expect<Equals<typeof unions.LIST_OR_ENUM, string[] | 'a' | 'b'>>,
+];
+// an entry that is a union of two kinds written in the call: TypeScript gives each member the other's keys as
+// optional `undefined` (here `separator?: undefined` on the string), which neither choose the member's kind (a
+// `parser?: undefined` does not make the number a parser) nor count as unknown keys
+declare const cond: boolean;
+const conditional = parseEnv(
+  {
+    LIST_OR_STRING: cond ? { type: 'list', separator: ';' } : { type: 'string' },
+    ENUM_OR_STRING: cond
+      ? ({ type: 'enum', values: ['a', 'b'], default: 'a' } as const)
+      : ({ type: 'string', optional: true } as const),
+    PARSER_OR_NUMBER: cond ? { parser: (value: string) => value.length } : { type: 'number', default: 0 },
+    SCHEMA_OR_PORT: cond ? { schema: port, secret: true } : { type: 'port' },
+    UNTYPED_PARSER: cond ? { parser: (value) => value.length } : { type: 'number' },
+    V1_PARSER_OR_PORT: cond ? { type: 'string', parser: (value) => new Date(value) } : { type: 'port', default: 1 },
+  },
+  { env: {} },
+);
+export type Conditional = [
+  Expect<Equals<typeof conditional.LIST_OR_STRING, string[] | string>>,
+  Expect<Equals<typeof conditional.ENUM_OR_STRING, string | undefined>>,
+  Expect<Equals<typeof conditional.PARSER_OR_NUMBER, number>>,
+  Expect<Equals<typeof conditional.SCHEMA_OR_PORT, number>>,
+  Expect<Equals<typeof conditional.UNTYPED_PARSER, number>>,
+  Expect<Equals<typeof conditional.V1_PARSER_OR_PORT, Date | number>>,
+];
+// a key that no member has is still an error, reported at the entry (its message names the key)
+parseEnv({
+  // @ts-expect-error misspelt `secret`, in one member of a union
+  A: cond ? { type: 'string', secrte: true } : { type: 'port' },
+});
+// a key written as `undefined` is there: the runtime reads a `parser: undefined` as a parser that is not a function
+// @ts-expect-error not a parser
+parseEnv({ A: { type: 'number', parser: undefined } });
+const annotatedString: StringVar = { type: 'string', secret: true };
+const annotatedList: ListVar = { type: 'list', separator: ';' };
+const annotatedEnum: EnumVar<readonly ['x', 'y']> = { type: 'enum', values: ['x', 'y'], default: 'x' };
+const annotatedParser: ParserVar<number> = { parser: (value) => value.length, optional: true };
+const annotatedVars = parseEnv(
+  { S: annotatedString, L: annotatedList, E: annotatedEnum, P: annotatedParser, SEP: { type: 'list', separator: ';' } },
+  { env: {} },
+);
+export type AnnotatedVars = [
+  Expect<Equals<typeof annotatedVars.S, string>>,
+  Expect<Equals<typeof annotatedVars.L, string[]>>,
+  Expect<Equals<typeof annotatedVars.E, 'x' | 'y'>>,
+  Expect<Equals<typeof annotatedVars.P, number>>,
+  Expect<Equals<typeof annotatedVars.SEP, string[]>>,
+];
+const satisfiesVars = parseEnv({
+  PORT: { type: 'port', default: 3000 } as const satisfies PortVar,
+  MODE: { type: 'enum', values: ['a', 'b'] } as const satisfies EnumVar,
+});
+export type SatisfiesVars = [
+  Expect<Equals<typeof satisfiesVars.PORT, number>>,
+  Expect<Equals<typeof satisfiesVars.MODE, 'a' | 'b'>>,
+];
+const kept = {
+  PORT: { type: 'port' },
+  START: { parser: (value: string) => new Date(value) },
+} as const satisfies EnvDefinition;
+const fromKept = parseEnv(kept);
+export type FromKept = [Expect<Equals<typeof fromKept.PORT, number>>, Expect<Equals<typeof fromKept.START, Date>>];
+function wrap<const D extends CheckedDefinition<D>>(d: D) {
+  return parseEnv(d);
+}
+const wrappedVars = wrap({ A: { type: 'string', parser: (v) => v.length }, B: { type: 'list', separator: ';' } });
+export type WrappedVars = [
+  Expect<Equals<typeof wrappedVars.A, number>>,
+  Expect<Equals<typeof wrappedVars.B, string[]>>,
+];
+// @ts-expect-error and the wrapper keeps the check
+wrap({ A: { type: 'string', secrte: true } });
+
+// throwOnNaN still compiles (deprecated, no effect)
+parseEnv({ N: { type: 'number' } }, { throwOnNaN: true });
+
+// skip takes a boolean and leaves the result's type as it is
+declare const skipFlag: boolean;
+const buildDefinition = {
+  DATABASE_URL: { type: 'url', secret: true },
+  PORT: { type: 'port', default: 3000 },
+  MODE: { type: 'enum', values: ['a', 'b'], optional: true },
+} as const satisfies EnvDefinition;
+const skipped = parseEnv(buildDefinition, { skip: skipFlag });
+const skippedRecipe = parseEnv(buildDefinition, { skip: process.env.SKIP_ENV_CHECK === '1' });
+const skippedInline = parseEnv({ A: { type: 'string' } }, { skip: true, env: process.env });
+export type Skipped = [
+  Expect<Equals<typeof skipped, ParsedEnv<typeof buildDefinition>>>,
+  Expect<Equals<typeof skippedRecipe, typeof skipped>>,
+  Expect<Equals<typeof skipped, { readonly DATABASE_URL: string; readonly PORT: number; readonly MODE: 'a' | 'b' | undefined }>>,
+  Expect<Equals<typeof skippedInline, { readonly A: string }>>,
+  Expect<Equals<ParseEnvOptions['skip'], boolean | undefined>>,
+];
+// @ts-expect-error skip is a boolean, not the variable's string
+parseEnv({ A: { type: 'string' } }, { skip: process.env.SKIP_ENV_CHECK });
+
+// EnvError and its issues
+export type Issues = Expect<Equals<EnvError['issues'], readonly EnvIssue[]>>;
+export type IssueShape = Expect<Equals<EnvIssue, { readonly name: string; readonly message: string }>>;

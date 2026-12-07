@@ -1,0 +1,5 @@
+{
+  // Compiled by scripts/check-type-messages.mjs, which expects errors here (`yarn test:types` runs it).
+  "extends": "../tsconfig.json",
+  "include": ["*.ts"]
+}

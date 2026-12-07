@@ -1,0 +1,143 @@
+import { EnvError } from './errors';
+import { resolveAll, resolveVar, runVars, type ResolvedVar } from './core';
+import { hasWindow } from './runtime';
+import type { BuiltinVar, NoUnknownKeys, ParserVar, RouteVar, SchemaVar, SchemaVarShape, VarOutput } from './types';
+import type { StandardSchemaV1 } from './standard-schema';
+
+/** A variable definition without `secret`: a public variable ends up in the browser bundle, so it is never secret. */
+type WithoutSecret<T> = T extends unknown ? Omit<T, 'secret'> & { secret?: never } : never;
+
+/** What `parseEnv` accepts for one variable, except `secret`. */
+export type PublicVarDefinition = StandardSchemaV1 | WithoutSecret<BuiltinVar | SchemaVar | ParserVar>;
+
+/**
+ * One public variable: `[value, definition]` (write the value as `process.env.NAME`, so the bundler can inline it), or
+ * a plain definition, read from `options.env` by name.
+ */
+export type PublicEntry = readonly [value: unknown, definition: PublicVarDefinition] | PublicVarDefinition;
+
+/** Variable names mapped to their entries. */
+export type PublicEnvDefinition = { readonly [name: string]: PublicEntry };
+
+/** The definition inside a tuple, or the entry itself. */
+type DefinitionOf<E> = E extends readonly [unknown, infer V] ? V : E;
+
+/**
+ * `PublicEnvDefinition`, plus what `parseEnv` checks beyond the definition's own types (see `CheckedDefinition`): a
+ * key that the variable's kind does not have, and an enum's `default` that is not one of its `values`, in a tuple and
+ * in a plain definition. `parsePublicEnv` constrains its definition with it (`D extends CheckedPublicDefinition<D>`).
+ */
+// `D[K] extends infer E` and `unknown extends D`: see CheckedDefinition
+export type CheckedPublicDefinition<D> = unknown extends D
+  ? { readonly [name: string]: PublicEntryShape }
+  : {
+      readonly [K in keyof D]: D[K] extends infer E ? CheckedPublicEntry<E> : never;
+    };
+
+// distributive, so a widened entry (tuple | definition) keeps both members
+type CheckedPublicEntry<E> = E extends readonly [unknown, infer V]
+  ? readonly [unknown, CheckedPublicVar<V>]
+  : E extends readonly unknown[]
+    ? readonly [value: unknown, definition: PublicVarDefinition] // of another length: the error counts the elements
+    : CheckedPublicVar<E>;
+
+/** `CheckedVar` for a public variable: the same interfaces, without `secret`. */
+type CheckedPublicVar<V> = V extends unknown
+  ? RouteVar<V> extends StandardSchemaV1
+    ? StandardSchemaV1
+    : V extends object
+      ? NoUnknownKeys<V, PublicVar<RouteVar<V>>>
+      : PublicVar<RouteVar<V>>
+  : never;
+
+/** A variable's interface as a public variable: a Standard Schema as it is, any other without `secret`. */
+type PublicVar<R> = R extends StandardSchemaV1 ? R : WithoutSecret<R>;
+
+/** `PublicEntry`, with `SchemaVarShape` for `SchemaVar` (see `CheckedDefinition`). */
+type PublicEntryShape = readonly [value: unknown, definition: PublicVarDefinitionShape] | PublicVarDefinitionShape;
+type PublicVarDefinitionShape = StandardSchemaV1 | WithoutSecret<BuiltinVar | SchemaVarShape | ParserVar>;
+
+/** What `parsePublicEnv` returns: one readonly key per defined variable. */
+export type ParsedPublicEnv<D extends PublicEnvDefinition> = {
+  readonly [K in keyof D]: VarOutput<DefinitionOf<D[K]>>;
+};
+
+export interface ParsePublicEnvOptions {
+  /** Where plain definitions read their values from, by name (Vite: `import.meta.env`). */
+  env?: { readonly [name: string]: unknown };
+}
+
+function isSecret(def: unknown): boolean {
+  return (
+    def !== null &&
+    (typeof def === 'object' || typeof def === 'function') &&
+    Boolean((def as { secret?: unknown }).secret)
+  );
+}
+
+/**
+ * The server's own copy of the variable, when comparing it with a tuple's value makes sense: on the server, outside
+ * production, and set to a string.
+ */
+function serverValue(name: string): string | undefined {
+  if (hasWindow()) return undefined;
+  const env = (globalThis as { process?: { env?: Record<string, unknown> } }).process?.env;
+  if (env === undefined || env === null || env.NODE_ENV === 'production') return undefined;
+  const value = Object.hasOwn(env, name) ? env[name] : undefined;
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+/**
+ * Reads public variables, for code that runs in the browser too. Each entry is `[process.env.NAME, definition]` (the
+ * bundler can only inline a literal `process.env.NAME`) or a plain definition read from `options.env`. Same checks,
+ * errors and frozen result as `parseEnv`; it has no browser guard. On the server, outside production, a tuple whose
+ * value differs from `process.env[name]`, or is unset while `process.env[name]` is set, is reported: it is a
+ * copy-paste slip such as `[process.env.OTHER, …]`.
+ */
+export function parsePublicEnv<const D extends CheckedPublicDefinition<D>>(
+  definition: D,
+  options?: ParsePublicEnvOptions,
+): ParsedPublicEnv<D> {
+  const source = options?.env ?? undefined;
+  const given = new Map<string, { raw: unknown; tuple: boolean }>();
+  const resolve = (name: string, entry: unknown): ResolvedVar => {
+    let def = entry;
+    let raw: unknown;
+    const tuple = Array.isArray(entry);
+    if (tuple) {
+      if (entry.length !== 2) throw new TypeError('must be [value, definition]');
+      [raw, def] = entry as [unknown, unknown];
+    } else if (source === undefined) {
+      throw new TypeError(`pass its value: [process.env.${name}, …]`);
+    } else {
+      // own keys only: a plain object source must not yield toString, constructor or __proto__ from its prototype
+      raw = Object.hasOwn(source, name) ? source[name] : undefined;
+    }
+    if (isSecret(def)) throw new TypeError('public variables cannot be secret');
+    const v = resolveVar(name, def);
+    given.set(name, { raw, tuple });
+    return v;
+  };
+  const vars = resolveAll(definition, resolve);
+  const items = vars.map((v) => {
+    const { raw, tuple } = given.get(v.name) as { raw: unknown; tuple: boolean };
+    if (tuple) {
+      const onServer = serverValue(v.name);
+      const line = `check that the line reads [process.env.${v.name}, …]`;
+      if (onServer !== undefined) {
+        if (raw === undefined || raw === '') {
+          return { v, raw, issue: `is unset, but process.env.${v.name} is set — ${line}` };
+        }
+        if (typeof raw === 'string' && onServer !== raw) {
+          return { v, raw, issue: `is given a different value than process.env.${v.name} — ${line}` };
+        }
+      }
+    }
+    return { v, raw };
+  });
+  return runVars(items) as ParsedPublicEnv<D>;
+}
+
+export { EnvError };
+export type { EnvIssue } from './errors';
+export type { StandardSchemaV1 } from './standard-schema';
