@@ -36,7 +36,10 @@ export interface PortVar extends BuiltinFields<number> {
   type: 'port';
 }
 
-/** A URL of the form `scheme://…` (`https://…`, `postgres://…`), returned as given. http and https need a host. */
+/**
+ * A URL with a scheme and `//` (`https://…`, `postgres://…`), returned as given. It has no whitespace or control
+ * characters inside, and http and https need a host.
+ */
 export interface UrlVar extends BuiltinFields<string> {
   type: 'url';
   /** The schemes the URL may have, without the colon, matched in any case: `['http', 'https']`. At least one. */
@@ -477,10 +480,11 @@ export interface ParseEnvOptions<D extends EnvDefinition = EnvDefinition> {
   skip?: boolean;
   /**
    * What to do with an `EnvError` (bad values, a check's issue, or a bad definition): `'throw'` it (the default), or
-   * `'exit'`: write its message, the list of problems, to stderr and exit the process with code 1, so a server stops at
-   * startup without a stack trace. Any other error is thrown either way. With `skip`, nothing exits. Where the process
-   * cannot exit, the error is thrown: in browser code, in Next.js's edge runtime (whose `process.exit` throws), and
-   * where `process.exit` is a test runner's stub that throws or returns. Under a test runner, keep the default.
+   * `'exit'`: write `EnvError: ` and its message, the list of problems, to stderr (what an uncaught throw prints
+   * before its stack), and exit the process with code 1, so a server stops at startup without a stack trace. Any other
+   * error is thrown either way. With `skip`, nothing exits. Where the process cannot exit, the error is thrown: in
+   * browser code, in Next.js's edge runtime (whose `process.exit` throws), and where `process.exit` is a test runner's
+   * stub that throws or returns. Under a test runner, keep the default.
    */
   onError?: 'throw' | 'exit';
   /**

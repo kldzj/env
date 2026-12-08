@@ -67,7 +67,7 @@ export const env = parseEnv({
 Import `env` wherever you need a variable. The variables are read once, when `env.ts` is first imported. If any of
 them is missing or invalid, that import throws one `EnvError` listing every problem
 ([what it looks like](#errors-and-secrets)), so a misconfigured Node.js server stops at startup;
-[`onError: 'exit'`](#handling-the-error) prints just the list.
+[`onError: 'exit'`](#handling-the-error) prints the list without a stack trace.
 
 In Next.js, a module is first imported by the first request that needs it, so make the server import `env.ts` when it
 starts: [Next.js: stop at startup](#nextjs-stop-at-startup). If `next build` fails with
@@ -86,7 +86,7 @@ The examples are TypeScript, written as ES modules. For JavaScript, drop the typ
 | `integer` | a whole number such as `42` or `-7`, within the safe-integer range | `number` |
 | `boolean` | `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, in any case | `boolean` |
 | `port` | a whole number from 1 to 65535 | `number` |
-| `url` | a URL of the form `scheme://…`, such as `https://example.com` or `postgres://db/app`; http and https need a host. Not `localhost:3000`. `protocols` limits the schemes ([below](#urls)) | `string`, as given |
+| `url` | a URL with a scheme and `//`, such as `https://example.com` or `postgres://db/app`, and no whitespace inside; http and https need a host. Not `localhost:3000`. `protocols` limits the schemes ([below](#urls)) | `string`, as given |
 | `enum` | one of `values`, matched exactly (case-sensitive); `values: []` is a type error | the union of `values` |
 | `list` | a comma-separated list; items are trimmed and empty items dropped. `separator` changes the comma, and `item` checks each item ([below](#lists)) | `string[]`, or a list of the item's type |
 | `array` | v1's name for `list` | as `list` |
@@ -109,7 +109,7 @@ typed: then each value of the result reads as `unknown` until the mistake is fix
 
 ### URLs
 
-`url` accepts any scheme, as `z.url()` and the other libraries' URL checks do. It needs the form `scheme://…`, so
+`url` accepts any scheme, as `z.url()` and the other libraries' URL checks do. It needs a scheme and `//`, so
 `javascript:alert(1)` fails, but `ftp://example.com` passes. To allow only some schemes, list them, without the
 colon:
 
@@ -122,8 +122,50 @@ export const env = parseEnv({
 // SITE_URL=ftp://example.com fails: "ftp://example.com" is not an http or https URL
 ```
 
-Schemes match in any case, and `protocols: []` is a type error. The value is returned as given, not normalised: the URL
-parser must accept it, but `https://example.com/a b`, whose space the parser would encode, comes back with its space.
+Schemes match in any case, and `protocols: []` is a type error.
+
+The value is returned as given, not normalised. So the URL parser must accept it, and it must not contain whitespace
+or control characters: the parser would encode a space (in a password, say) and drop a tab or a line break, while
+your app gets the value as written. Percent-encode them instead (a space is `%20`), and a `/`, `?` or `#` in a user
+or password too, and in http, https, ws, wss and ftp URLs also a `\`. A problem says in words which part is wrong, so
+a secret's problem, which never shows the value, says it too:
+
+```ts
+import { parseEnv } from '@kldzj/env';
+
+export const env = parseEnv({
+  DATABASE_URL: { type: 'url', secret: true },
+  REDIS_URL: { type: 'url', secret: true },
+  SITE_URL: { type: 'url' },
+});
+```
+
+With `DATABASE_URL=postgres://app:hunter 2@db/app`, `REDIS_URL=redis://default:p4ss/w0rd@cache:6379` and
+`SITE_URL=https://example.com:99999`:
+
+```text
+3 environment variables are invalid:
+  DATABASE_URL  is not a valid URL: it contains a space
+  REDIS_URL     is not a valid URL: a /, ? or # in the password must be percent-encoded
+  SITE_URL      "https://example.com:99999" is not a valid URL: the port must be a number from 0 to 65535
+```
+
+Other problems say, after `is not a valid URL:`, that
+
+- the host contains a character that is not allowed, or the host is missing
+- the host is not a valid domain name, or the host ends in a number but is not a valid IPv4 address
+- an IPv6 address must be in square brackets, the IPv6 address has no closing `]`, or the host is not a valid IPv6
+  address
+- it contains a tab, a line break, a control character or an invisible character
+
+A value without `scheme://` reads `is not a URL: it needs a scheme and //, as in https://example.com`. One without a
+host, such as `https://` or `https://:8443/`, reads `is not a URL: http and https need a host` (likewise
+`ws and wss need a host` and `ftp needs a host`).
+
+`url` takes one host. A connection string that lists several, such as `mongodb://db1:27017,db2:27017/app`, reads
+`is not a valid URL: it lists more than one host`. Give such a string, or libpq's socket form
+`postgresql://user@/db?host=/var/run/postgresql`, `type: 'string'` or a [schema](#schemas-and-parsers) that checks
+it.
 
 ### Lists
 
@@ -601,7 +643,7 @@ With a broken environment, `next start` prints the list right after its ready li
 serves a request:
 
 ```text
-2 environment variables are invalid:
+EnvError: 2 environment variables are invalid:
   DATABASE_URL  is missing
   SITE_URL      "http://example.com" is not an https URL
 ```
@@ -632,7 +674,7 @@ throws an `EnvError` whose message lists every problem, in definition order:
 
 ```text
 5 environment variables are invalid:
-  DATABASE_URL  is not a URL of the form scheme://…
+  DATABASE_URL  is not a URL: it needs a scheme and //, as in https://example.com
   PORT          "80a" is not a port (1–65535)
   LOG_LEVEL     "verbose" is not one of debug, info, warn
   ADMIN_EMAIL   "admin@localhost": Invalid email address
@@ -676,7 +718,8 @@ number instead, counting from 1: `"a@b.co,nope": item 2 "nope": Invalid email ad
 
 - With `secret: true`, a problem says what is wrong without the value:
   - A built-in type gives what it expects, as for other variables but without the quoted value:
-    `PORT  is not a port (1–65535)`, `DATABASE_URL  is not a URL of the form scheme://…`.
+    `PORT  is not a port (1–65535)`,
+    `DATABASE_URL  is not a URL: it needs a scheme and //, as in https://example.com`.
   - A schema or a parser gives `is invalid: ` and its own message, made safe first. Every occurrence of the value (in
     any case, as given or JSON-escaped) and of the user and password in it, every quoted segment (`"…"`, `'…'`, `“…”`,
     `` `…` ``), every run of 6 characters or more that also occurs in the value (in any case), and a number as
@@ -723,7 +766,8 @@ number instead, counting from 1: `"a@b.co,nope": item 2 "nope": Invalid email ad
 ### Handling the error
 
 An uncaught `EnvError` stops a Node.js server at startup, but Node prints it with a stack trace and the line of
-`parseEnv` that threw. To print just the list and exit with code 1, pass `onError: 'exit'`:
+`parseEnv` that threw. To print only its first lines, `EnvError: ` and the list, and exit with code 1, pass
+`onError: 'exit'`:
 
 ```ts
 import { parseEnv } from '@kldzj/env';
@@ -739,7 +783,7 @@ export const env = parseEnv(
 
 ```text
 $ node server.js
-2 environment variables are invalid:
+EnvError: 2 environment variables are invalid:
   DATABASE_URL  is missing
   PORT          "80a" is not a port (1–65535)
 $ echo $?
@@ -758,7 +802,7 @@ $ echo $?
 
 ## .env files
 
-This package reads `process.env`; it does not load files. Node.js does that itself:
+This package reads `process.env`; it does not load files. Node.js does that itself, without `dotenv`:
 
 ```sh
 node --env-file=.env server.js
@@ -812,6 +856,8 @@ The changes are listed in full in the [changelog](CHANGELOG.md).
 sides. Here they are two modules: a server module that calls `parseEnv`, and a public module that calls
 `parsePublicEnv` from `@kldzj/env/public`. Your schemas carry over unchanged: a zod, valibot or arktype schema is a
 variable definition.
+
+### Next.js
 
 A typical Next.js `env.ts` for t3-env
 
@@ -884,6 +930,8 @@ export const publicEnv = parsePublicEnv({
 Code that read a public value from `env` reads it from `publicEnv`. [Public variables → Next.js](#nextjs) explains the
 `[process.env.NEXT_PUBLIC_…, schema]` entries, and the check that catches an entry that passes the wrong variable.
 
+### Node.js and Vite
+
 With `@t3-oss/env-core`, a Node.js server and a Vite front end usually have one `createEnv` each:
 
 ```ts
@@ -944,6 +992,8 @@ Neither `createEnv` nor these check a `VITE_` variable at build time: to fail `v
 [Vite](#vite). Browser code in Vite has no `process.env.NODE_ENV`: read `import.meta.env.MODE` (the mode, `production`
 for `vite build`) or `import.meta.env.PROD` (`true` in a production build) instead.
 
+### Option by option
+
 What each option of `createEnv` becomes:
 
 | t3-env | @kldzj/env |
@@ -962,7 +1012,7 @@ What each option of `createEnv` becomes:
 | `isServer` | none: `parseEnv` throws in a real browser (`window` and `document` exist, `process.versions.node` does not) unless `options.env` is passed. Tests in jsdom or happy-dom count as the server |
 | loading `.env` files | neither package loads them: Next.js and Vite do, and Node.js has `--env-file` ([.env files](#env-files)) |
 
-Three things work differently:
+### Three things work differently
 
 1. **`parseEnv` throws when browser code imports the server module, not when it reads a server variable.** With
    t3-env, one `env` object served both sides, and only reading a server variable in the browser threw. So a shared

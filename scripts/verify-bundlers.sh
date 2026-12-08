@@ -705,7 +705,7 @@ skip_say "next build skip checks passed"
 # SKIP_ENV_CHECK === '1' }. Built with SKIP_ENV_CHECK=1 and no variables, as in the README's Dockerfile line.
 #   (a) the build succeeds;
 #   (b) next start with DATABASE_URL unset and SITE_URL not https exits with code 1 by itself, before any request,
-#       having printed the list of problems once, as the README shows it, without a stack trace;
+#       having printed `EnvError: ` and the list of problems once, as the README shows it, without a stack trace;
 #   (c) control: next start with both variables set serves / with their values, and keeps running;
 #   (d) the README's reason for onError: 'exit': with the default onError, the same broken next start keeps running
 #       and answers 500;
@@ -766,7 +766,7 @@ startup_check() { # name, ok (true/false), detail
   if [[ $2 == true ]]; then startup_say "PASS  $1"; else startup_say "FAIL  $1"$'\n'"      $3"; STARTUP_FAILURES=$((STARTUP_FAILURES + 1)); fi
 }
 STARTUP_SITE="https://startup.verify.example"
-STARTUP_LIST=$'2 environment variables are invalid:\n  DATABASE_URL  is missing\n  SITE_URL      "http://startup.verify.example" is not an https URL'
+STARTUP_LIST=$'EnvError: 2 environment variables are invalid:\n  DATABASE_URL  is missing\n  SITE_URL      "http://startup.verify.example" is not an https URL'
 startup_say "next $(node -p "require('next/package.json').version"); server-only is not installed (Next.js handles the import itself)"
 
 STARTUP_BUILD_LOG="$EVIDENCE_DIR/next-startup-build.log"
@@ -792,13 +792,19 @@ if [[ $startup_build_ok == true ]]; then
     "$([[ $STARTUP_RC -eq 1 ]] && echo true || echo false)" "exit $STARTUP_RC; see $STARTUP_LOG"
   list_ok=false
   if [[ "$(grep -cF 'environment variables are invalid' "$STARTUP_LOG")" == 1 ]] \
+    && [[ "$(grep -cx 'EnvError: 2 environment variables are invalid:' "$STARTUP_LOG")" == 1 ]] \
     && node -e 'process.exit(require("fs").readFileSync(process.argv[1], "utf8").includes(process.argv[2]) ? 0 : 1)' \
       "$STARTUP_LOG" "$STARTUP_LIST"; then
     list_ok=true
   fi
-  startup_check "startup (b): its output has the README's list of problems, once" "$list_ok" "see $STARTUP_LOG"
+  startup_check "startup (b): its output has EnvError: and the README's list of problems, once, the list on lines of its own" \
+    "$list_ok" "see $STARTUP_LOG"
   stack_ok=true
-  if grep -qE '^[[:space:]]+at |EnvError|Error \[' "$STARTUP_LOG"; then stack_ok=false; fi
+  # The list's first line is the one EnvError. A stack frame, an error object (Next.js's `Error [`, util.inspect's
+  # `issues:`) or a second EnvError would be the error thrown or logged.
+  if grep -qE '^[[:space:]]+at |Error \[|issues:' "$STARTUP_LOG" || [[ "$(grep -c 'EnvError' "$STARTUP_LOG")" != 1 ]]; then
+    stack_ok=false
+  fi
   startup_check "startup (b): its output has no stack trace and no error object" "$stack_ok" "see $STARTUP_LOG"
 
   STARTUP_BODY="$EVIDENCE_DIR/next-startup-ok.html"

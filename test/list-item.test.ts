@@ -85,6 +85,11 @@ describe('a bad item is named in one line', () => {
       issueOf({ type: 'list', item: { type: 'url', protocols: ['https'] } }, 'https://a.example,ftp://b.example'),
       '"https://a.example,ftp://b.example": item 2 "ftp://b.example" is not an https URL',
     );
+    // items are trimmed, so a space inside one is in the item
+    assert.equal(
+      issueOf({ type: 'list', item: { type: 'url' } }, 'https://a.example/x y, https://b.example'),
+      '"https://a.example/x y, https://b.example": item 1 "https://a.example/x y" is not a valid URL: it contains a space',
+    );
     // empty items are dropped before counting
     assert.equal(issueOf({ type: 'list', item: { type: 'integer' } }, '1,,x'), '"1,,x": item 2 "x" is not an integer');
   });

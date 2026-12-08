@@ -23,19 +23,28 @@ test("onError: 'exit' prints the problems once, without a stack, and exits with 
     code: 1,
     signal: null,
     stdout: '',
-    stderr: '2 environment variables are invalid:\n  PORT  "80a" is not a port (1–65535)\n  KEY   is missing\n',
+    stderr: 'EnvError: 2 environment variables are invalid:\n  PORT  "80a" is not a port (1–65535)\n  KEY   is missing\n',
   });
+});
+
+test("onError: 'exit' prints what an uncaught throw prints before its stack", async () => {
+  const args = `{ PORT: { type: 'port' }, KEY: { type: 'string', secret: true } }, { env: { PORT: '80a' } }`;
+  const exited = await exitRun(args.replace(/ }$/, ", onError: 'exit' }"));
+  const thrown = await exitRun(args);
+  assert.equal(thrown.code, 1);
+  // Node prints the error's stack: its first line is `EnvError: ` and the message, then the frames
+  assert.ok(thrown.stderr.includes(`\n${exited.stderr}    at `), thrown.stderr);
 });
 
 test("onError: 'exit' exits for a check's issue and for a definition error too", async () => {
   const checked = await exitRun(
     `{ A: { type: 'string', optional: true } }, { env: {}, onError: 'exit', checks: [(env) => !env.A && { name: 'A', message: 'is required here' }] }`,
   );
-  assert.deepEqual(checked, { code: 1, signal: null, stdout: '', stderr: '1 environment variable is invalid:\n  A  is required here\n' });
+  assert.deepEqual(checked, { code: 1, signal: null, stdout: '', stderr: 'EnvError: 1 environment variable is invalid:\n  A  is required here\n' });
   const definition = await exitRun(`{ A: { type: 'enum', values: [] } }, { env: {}, onError: 'exit' }`);
   assert.equal(definition.code, 1);
   assert.equal(definition.stdout, '');
-  assert.match(definition.stderr, /^1 environment variable definition is invalid:\n {2}A {2}enum needs a non-empty values array\n$/);
+  assert.match(definition.stderr, /^EnvError: 1 environment variable definition is invalid:\n {2}A {2}enum needs a non-empty values array\n$/);
 });
 
 test("onError: 'exit' reads process.env and returns as usual when nothing is wrong", async () => {
@@ -132,7 +141,7 @@ test("onError: 'exit' where process.exit throws (a test runner's stub) prints th
     code: 0,
     signal: null,
     stdout: BAD_A_MESSAGE,
-    stderr: '1 environment variable is invalid:\n  A  "x" is not a port (1–65535)\n',
+    stderr: 'EnvError: 1 environment variable is invalid:\n  A  "x" is not a port (1–65535)\n',
   });
 });
 

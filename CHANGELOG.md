@@ -60,12 +60,14 @@ out of it. Correct v1 definitions still compile;
   has none, unless it is `mailto:user:password@…`).
 - A schema's problem says where in the parsed value it is: `(at [1])` for an array's item, `(at servers[0].port)`.
   [Errors and secrets](https://github.com/kldzj/env#errors-and-secrets)
-- `url` needs the form `scheme://…` and, for http and https, a host, and says which it missed; `protocols: ['https']`
-  limits the schemes. [URLs](https://github.com/kldzj/env#urls)
+- `url` needs a scheme and `//`, no whitespace or control characters inside, and for http and https a host; its
+  problem says which part is wrong, such as the port. `protocols: ['https']` limits the schemes.
+  [URLs](https://github.com/kldzj/env#urls)
 - `list` takes an `item` that each item must pass, a schema or a built-in type: `{ type: 'list', item: z.email() }`.
   [Lists](https://github.com/kldzj/env#lists)
-- `onError: 'exit'` prints the problems and exits with code 1 instead of throwing, so a server stops at startup. Where
-  the process cannot exit (browser code, an edge runtime, a test runner's stub of `process.exit`), it throws.
+- `onError: 'exit'` prints `EnvError: ` and the problems, without a stack trace, and exits with code 1 instead of
+  throwing, so a server stops at startup. Where the process cannot exit (browser code, an edge runtime, a test
+  runner's stub of `process.exit`), it throws.
   [Handling the error](https://github.com/kldzj/env#handling-the-error),
   [Next.js: stop at startup](https://github.com/kldzj/env#nextjs-stop-at-startup)
 - Reading a value under `skip` throws an `EnvError` that names the variable and says checking was skipped.

@@ -39,8 +39,8 @@ function canExit(): boolean {
  * Reads and checks server environment variables. Returns a frozen object with exactly the defined keys, or throws one
  * `EnvError` listing every problem, those that `options.checks` find included. Throws in browser code unless
  * `options.env` is passed. With `options.skip`, checks only the definitions and reads nothing (see
- * `ParseEnvOptions.skip`). With `onError: 'exit'`, prints the `EnvError`'s message and exits instead of throwing it
- * (see `ParseEnvOptions.onError`).
+ * `ParseEnvOptions.skip`). With `onError: 'exit'`, prints the `EnvError` (`EnvError: ` and the list) and exits instead
+ * of throwing it (see `ParseEnvOptions.onError`).
  */
 export function parseEnv<const D extends CheckedDefinition<D>>(
   definition: D,
@@ -56,7 +56,8 @@ export function parseEnv<const D extends CheckedDefinition<D>>(
   } catch (err) {
     if (!(err instanceof EnvError) || !canExit()) throw err;
     try {
-      process.stderr.write(`${err.message}\n`);
+      // as an uncaught throw's first line: `EnvError: ` and the list
+      process.stderr.write(`${err.name}: ${err.message}\n`);
       process.exit(1);
     } catch {
       // a process.exit that throws (an edge runtime's, a test runner's stub) or a write that fails: throw the EnvError

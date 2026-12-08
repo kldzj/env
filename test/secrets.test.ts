@@ -42,9 +42,27 @@ describe('a secret built-in says what it expects, without the value', () => {
       [{ type: 'integer' }, 'hunter2', 'is not an integer'],
       [{ type: 'boolean' }, 'hunter2', 'is not a boolean (true/false, 1/0, yes/no, on/off)'],
       [{ type: 'enum', values: ['debug', 'info'] }, 'hunter2', 'is not one of debug, info'],
-      [{ type: 'url' }, 'db.internal:5432/app', 'is not a URL of the form scheme://…'],
+      [{ type: 'url' }, 'db.internal:5432/app', 'is not a URL: it needs a scheme and //, as in https://example.com'],
+      [{ type: 'url' }, 'app:hunter2@db:5432/app', 'is not a URL: it needs a scheme and //, as in https://example.com'],
       [{ type: 'url' }, 'http://hunter2@', 'is not a URL: http and https need a host'],
-      [{ type: 'url' }, 'http://hunter2 secret.example', 'is not a valid URL'],
+      [{ type: 'url' }, 'http://hunter2 secret.example', 'is not a valid URL: it contains a space'],
+      [{ type: 'url' }, 'postgres://app:hunter 2@db/app', 'is not a valid URL: it contains a space'],
+      [{ type: 'url' }, 'postgres://app:hunter\t2@db/app', 'is not a valid URL: it contains a tab'],
+      [{ type: 'url' }, 'postgres://app:hunter\n2@db/app', 'is not a valid URL: it contains a line break'],
+      [{ type: 'url' }, 'postgres://app:hunter\u00072@db/app', 'is not a valid URL: it contains a control character'],
+      [{ type: 'url' }, 'postgres://app:hunter2@db:99999/app', 'is not a valid URL: the port must be a number from 0 to 65535'],
+      [{ type: 'url' }, 'postgres://app:hunter2@db|x/app', 'is not a valid URL: the host contains a character that is not allowed'],
+      [{ type: 'url' }, 'https://app:hunter2@exa%mple.com/', 'is not a valid URL: the host contains a character that is not allowed'],
+      [{ type: 'url' }, 'postgres://app:hunter2@[::1/app', 'is not a valid URL: the IPv6 address has no closing ]'],
+      [{ type: 'url' }, 'postgres://app:hunter2@[::g]/app', 'is not a valid URL: the host is not a valid IPv6 address'],
+      [{ type: 'url' }, 'https://app:hunter2@10.0.0.256/', 'is not a valid URL: the host ends in a number but is not a valid IPv4 address'],
+      [{ type: 'url' }, 'https://app:hunter2@ex\ufffdample.com/', 'is not a valid URL: the host is not a valid domain name'],
+      [{ type: 'url' }, 'postgres://app:hunter2@:5432/app', 'is not a valid URL: the host is missing'],
+      [{ type: 'url' }, 'postgres://app:hunter/2@db/app', 'is not a valid URL: a /, ? or # in the password must be percent-encoded'],
+      [{ type: 'url' }, 'https://app:hunter\\2@db/app', 'is not a valid URL: a /, \\, ? or # in the password must be percent-encoded'],
+      [{ type: 'url' }, 'mongodb://app:hunter2@mongo1:27017,mongo2:27017/app', 'is not a valid URL: it lists more than one host'],
+      [{ type: 'url' }, 'postgres://app:hunter2@fe80::1:5432/app', 'is not a valid URL: an IPv6 address must be in square brackets'],
+      [{ type: 'url' }, 'postgres://app:hunter2@db\ufeff/app', 'is not a valid URL: it contains an invisible character'],
       [{ type: 'url', protocols: ['https'] }, 'postgres://app:hunter2@db/app', 'is not an https URL'],
       [{ type: 'json' }, '{"password":"hunter2"', 'is not valid JSON'],
     ];
@@ -65,7 +83,7 @@ describe('a secret built-in says what it expects, without the value', () => {
     );
     assert.equal(
       err.message,
-      '2 environment variables are invalid:\n  PORT          is not a port (1–65535)\n  DATABASE_URL  is not a URL of the form scheme://…',
+      '2 environment variables are invalid:\n  PORT          is not a port (1–65535)\n  DATABASE_URL  is not a URL: it needs a scheme and //, as in https://example.com',
     );
     assertHidden(err, 'hunter2');
     assertHidden(err, 'db.internal');
