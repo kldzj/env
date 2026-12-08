@@ -32,8 +32,10 @@ test("onError: 'exit' prints what an uncaught throw prints before its stack", as
   const exited = await exitRun(args.replace(/ }$/, ", onError: 'exit' }"));
   const thrown = await exitRun(args);
   assert.equal(thrown.code, 1);
-  // Node prints the error's stack: its first line is `EnvError: ` and the message, then the frames
-  assert.ok(thrown.stderr.includes(`\n${exited.stderr}    at `), thrown.stderr);
+  // Node prints the error's stack: its first line is `EnvError: ` and the message, then the frames. It prints an
+  // uncaught error through the C runtime, which ends lines with \r\n on Windows; exit mode writes \n everywhere.
+  const uncaught = thrown.stderr.replace(/\r\n/g, '\n');
+  assert.ok(uncaught.includes(`\n${exited.stderr}    at `), JSON.stringify({ uncaught, exited: exited.stderr }));
 });
 
 test("onError: 'exit' exits for a check's issue and for a definition error too", async () => {
