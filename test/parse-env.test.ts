@@ -225,10 +225,11 @@ test('definition errors are collected and thrown before reading', () => {
     D: null,
     E: {},
     F: { parser: 'Date' },
+    G: { type: 'url', protocols: ['https:'] },
   } as unknown as EnvDefinition;
   const err = envError(() => parseEnv(definition, { env }));
   assert.equal(touched, false, 'the environment was read');
-  assert.ok(err.message.startsWith('6 environment variable definitions are invalid:\n'));
+  assert.ok(err.message.startsWith('7 environment variable definitions are invalid:\n'));
   assert.deepEqual(err.issues, [
     { name: 'A', message: 'unknown type "nope"' },
     { name: 'B', message: 'enum needs a non-empty values array' },
@@ -236,6 +237,7 @@ test('definition errors are collected and thrown before reading', () => {
     { name: 'D', message: 'must be an object or a schema, not null' },
     { name: 'E', message: 'needs a type, a parser or a schema' },
     { name: 'F', message: 'has a parser that is not a function' },
+    { name: 'G', message: "protocols must be a non-empty array of scheme names without ':', such as ['http', 'https']" },
   ]);
   assert.ok(!('cause' in err));
 

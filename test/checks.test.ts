@@ -7,8 +7,6 @@ import { EnvError, parseEnv, type EnvCheck, type EnvDefinition, type ParsedEnv }
 import { parsePublicEnv } from '../src/public';
 import { assertHidden, envError, inBrowser } from './helpers';
 
-const HIDDEN = 'is invalid (value hidden)';
-
 // The reported scenario: a live server needs its site address and a mail provider.
 const definition = {
   NODE_ENV: { type: 'enum', values: ['development', 'production', 'test'], default: 'development' },
@@ -702,7 +700,7 @@ describe('checks', () => {
       ),
     );
     assert.deepEqual(err.issues, [
-      { name: 'BAD_PORT', message: HIDDEN },
+      { name: 'BAD_PORT', message: 'is not a port (1–65535)' },
       { name: 'API_KEY', message: 'is *** and "***"' },
       { name: 'DATABASE_URL', message: 'password *** in ***' },
       { name: 'TOKEN', message: 'parsed ***, given ***' },

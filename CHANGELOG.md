@@ -14,7 +14,7 @@ out of it. Correct v1 definitions still compile;
 
 - **Built-in types:** `string`, `number`, `integer`, `boolean`, `port`, `url`, `enum`, `json` and `list`.
 - **Any Standard Schema validator** for a variable: zod 4 (or 3.24 and later), valibot 1, arktype 3. No dependencies.
-- **One `EnvError` with every problem**, and `secret: true` keeps a value out of it.
+- **One `EnvError` with every problem**, and `secret: true` keeps a value out of it while still saying what is wrong.
   [Errors and secrets](https://github.com/kldzj/env#errors-and-secrets)
 - **Rules across variables** with `checks`, such as "production needs `SITE_URL`", reported in the same error.
   [Rules across variables](https://github.com/kldzj/env#rules-across-variables)
@@ -26,7 +26,7 @@ out of it. Correct v1 definitions still compile;
 
 ### Breaking
 
-- Requires Node.js 22 and TypeScript 5.0 or later (v1: any Node.js, TypeScript 4).
+- Requires Node.js 22 or later and TypeScript 5.0 or later (v1: any Node.js, TypeScript 4).
 - Invalid values throw instead of becoming `0`, `NaN` or `false`. `number` takes decimals only, so `'0x10'` and `' '`
   throw.
 - `boolean` takes `true/false`, `1/0`, `yes/no` and `on/off` in any case, and throws for anything else (v1: `false`,
@@ -44,18 +44,37 @@ out of it. Correct v1 definitions still compile;
 - Stricter types:
   - a misspelt or unknown key, such as `secrte: true`, is a type error;
   - a `parser`'s `default` must have the parser's return type (v1 typed `default: 'now'` as `Date` and returned the
-    string);
+    string): make the default the parser's type, or widen the parser's return type;
   - a definition annotated `const definition: Env = …` gives `unknown` values: write it in the call, or use
     `as const satisfies EnvDefinition`;
-  - a generic function that passes its definition on constrains it with `CheckedDefinition<D>` (v1: `<E extends Env>`).
+  - a generic function that passes its definition on must constrain it: `<const D extends CheckedDefinition<D>>`
+    (v1: `<E extends Env>`). One that merges definitions needs a cast.
     [Definitions in variables, and wrappers](https://github.com/kldzj/env#definitions-in-variables-and-wrappers)
 
 ### Added
 
-- `secret: true` on any variable. Other values in messages are quoted, cut at 40 characters, and have URL credentials
-  masked.
-- Mistakes in a definition, such as an unknown `type`, throw before any value is read, and the types point at them with
-  readable messages.
+- `secret: true` on any `parseEnv` variable. Its problem says what is wrong without the value: a built-in type's
+  reason (`is not a port (1–65535)`), or a schema's or parser's message with the value (a number also as printed),
+  quoted text and pieces of the value masked. [Secrets](https://github.com/kldzj/env#secrets)
+- Other values in messages are quoted, cut at 40 characters, and have URL credentials masked (a `mailto:` address
+  has none, unless it is `mailto:user:password@…`).
+- A schema's problem says where in the parsed value it is: `(at [1])` for an array's item, `(at servers[0].port)`.
+  [Errors and secrets](https://github.com/kldzj/env#errors-and-secrets)
+- `url` needs the form `scheme://…` and, for http and https, a host, and says which it missed; `protocols: ['https']`
+  limits the schemes. [URLs](https://github.com/kldzj/env#urls)
+- `list` takes an `item` that each item must pass, a schema or a built-in type: `{ type: 'list', item: z.email() }`.
+  [Lists](https://github.com/kldzj/env#lists)
+- `onError: 'exit'` prints the problems and exits with code 1 instead of throwing, so a server stops at startup. Where
+  the process cannot exit (browser code, an edge runtime, a test runner's stub of `process.exit`), it throws.
+  [Handling the error](https://github.com/kldzj/env#handling-the-error),
+  [Next.js: stop at startup](https://github.com/kldzj/env#nextjs-stop-at-startup)
+- Reading a value under `skip` throws an `EnvError` that names the variable and says checking was skipped.
+- Mistakes in a definition, such as an unknown `type`, throw before any value is read.
+- Type errors that name what they say: a misspelt key reads `secrte is not an option of this variable` (and the other
+  variables keep their types), a value that is not a schema names `StandardSchemaV1`, a parser that does not take a
+  string names its signature, a plain definition in `parsePublicEnv` without `options.env` says
+  `pass its value: [process.env.NEXT_PUBLIC_A, …], or pass options.env`, and `secret` on a public variable says why
+  it is not an option.
 - Exported types for definitions, results, checks and options, including `CheckedDefinition`, `EnvCheck` and
   `EnvIssue`. [Types](https://github.com/kldzj/env#types)
 - A `LICENSE` file (MIT, as before).
@@ -64,7 +83,7 @@ out of it. Correct v1 definitions still compile;
 
 - `Env`: use `EnvDefinition`.
 - `throwOnNaN`: ignored, since invalid numbers always throw.
-- A `type` next to a `parser`: ignored, as in v1. The parser decides the type.
+- A `type` next to a `parser` still compiles and is ignored, as in v1. The parser decides the type.
 
 ## 1.0.3 and earlier
 

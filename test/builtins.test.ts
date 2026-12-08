@@ -50,12 +50,59 @@ test('port', () => {
   }
 });
 
-test('url', () => {
+test('url accepts scheme://… and returns it as given', () => {
   accept(t('url'), 'https://example.com', 'https://example.com');
   accept(t('url'), 'postgres://u@h:5432/db', 'postgres://u@h:5432/db');
-  for (const raw of ['localhost:3000', 'example.com', 'https://']) {
-    reject(t('url'), raw, `${JSON.stringify(raw)} is not a URL with a scheme (like https://)`);
+  accept(t('url'), ' HTTP://X.com ', 'HTTP://X.com');
+  // not normalised: the parser percent-encodes the space, the value stays as given
+  accept(t('url'), 'https://ok.com/x y', 'https://ok.com/x y');
+  // a scheme without a host of its own needs none
+  accept(t('url'), 'postgres://', 'postgres://');
+  accept(t('url'), 'file:///etc/hosts', 'file:///etc/hosts');
+  accept(t('url'), 's3://bucket/key', 's3://bucket/key');
+});
+
+test('url says what it accepts, true for each input', () => {
+  // no scheme://, also when there is a scheme
+  for (const raw of ['localhost:3000', 'example.com', 'javascript:alert(1)', 'https:example.com', '//example.com']) {
+    reject(t('url'), raw, `${JSON.stringify(raw)} is not a URL of the form scheme://…`);
   }
+  // shown as it is: an address, not a user and a password
+  reject(t('url'), 'mailto:a@b.c', '"mailto:a@b.c" is not a URL of the form scheme://…');
+  // http and https without a host
+  for (const raw of ['http://', 'https://', 'HTTPS://', 'http://?q', 'http:///', 'https://:443']) {
+    reject(t('url'), raw, `${JSON.stringify(raw)} is not a URL: http and https need a host`);
+  }
+  reject(t('url'), 'http://user@', '"http://***@" is not a URL: http and https need a host');
+  reject(t('url'), 'ws://', '"ws://" is not a URL: ws and wss need a host');
+  reject(t('url'), 'ftp://', '"ftp://" is not a URL: ftp needs a host');
+  // a host or port the parser rejects
+  for (const raw of ['http://exa mple.com', 'http://x:99999', 'postgres://[::1']) {
+    reject(t('url'), raw, `${JSON.stringify(raw)} is not a valid URL`);
+  }
+});
+
+test('url with protocols accepts only those schemes, in any case', () => {
+  const web: Def = { type: 'url', protocols: ['http', 'https'] };
+  accept(web, 'https://example.com', 'https://example.com');
+  accept(web, 'HTTP://example.com', 'HTTP://example.com');
+  accept({ type: 'url', protocols: ['HTTPS'] }, 'https://x.dev', 'https://x.dev');
+  for (const raw of ['ftp://x', 'javascript:alert(1)', 'example.com', 'localhost:3000']) {
+    reject(web, raw, `${JSON.stringify(raw)} is not an http or https URL`);
+  }
+  // an allowed scheme still needs the form and, for http, a host
+  reject(web, 'https:example.com', '"https:example.com" is not a URL of the form scheme://…');
+  reject(web, 'https://', '"https://" is not a URL: http and https need a host');
+  // one, two, three or more schemes; "a" or "an" as the first one is said
+  reject({ type: 'url', protocols: ['https'] }, 'http://x', '"http://x" is not an https URL');
+  reject({ type: 'url', protocols: ['http', 'https', 'ws'] }, 'ftp://x', '"ftp://x" is not an http, https or ws URL');
+  reject({ type: 'url', protocols: ['ws', 'wss'] }, 'http://x', '"http://x" is not a ws or wss URL');
+  reject({ type: 'url', protocols: ['postgres', 'postgresql'] }, 'mysql://x', '"mysql://x" is not a postgres or postgresql URL');
+  reject({ type: 'url', protocols: ['amqp'] }, 'http://x', '"http://x" is not an amqp URL');
+  reject({ type: 'url', protocols: ['redis', 'rediss'] }, 'http://x', '"http://x" is not a redis or rediss URL');
+  reject({ type: 'url', protocols: ['ldap'] }, 'http://x', '"http://x" is not an ldap URL');
+  reject({ type: 'url', protocols: ['s3'] }, 'http://x', '"http://x" is not an s3 URL');
+  reject({ type: 'url', protocols: ['mysql'] }, 'http://x', '"http://x" is not a mysql URL');
 });
 
 test('enum', () => {
@@ -82,6 +129,18 @@ test('json', () => {
 test('long values are truncated in messages', () => {
   const raw = 'x'.repeat(50);
   reject(t('number'), raw, `"${'x'.repeat(40)}…" is not a number`);
+});
+
+test('a url protocols that is not a non-empty array of scheme names is a definition error', () => {
+  const message = "protocols must be a non-empty array of scheme names without ':', such as ['http', 'https']";
+  const holed = [, 'https'];
+  for (const protocols of [[], 'https', ['https:'], ['https://'], [''], ['1http'], ['ht tp'], [1], [null], {}, null, holed]) {
+    assert.throws(() => builtinCheck({ type: 'url', protocols } as never), { name: 'TypeError', message }, JSON.stringify(protocols));
+  }
+  // undefined counts as absent
+  accept({ type: 'url', protocols: undefined }, 'ftp://x', 'ftp://x');
+  // scheme names as RFC 3986 has them: a letter, then letters, digits, +, - and .
+  accept({ type: 'url', protocols: ['svn+ssh', 'coap.tcp', 'web-x'] }, 'svn+ssh://h/r', 'svn+ssh://h/r');
 });
 
 test('bad definitions throw TypeError', () => {

@@ -21,7 +21,8 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const project = join('test-types', 'messages');
 // What a message must name: the schema's interface, the parser's signature, or the definition union; an enum's values,
-// at least one; for a check, the issue it returns, or the key it reads.
+// at least one; for a check, the issue it returns, or the key it reads; a key that is not an option where it is; for
+// a public variable without options.env, the value it needs.
 const NAMES_THE_PROBLEM = [
   '~standard',
   'StandardSchemaV1',
@@ -30,6 +31,8 @@ const NAMES_THE_PROBLEM = [
   'readonly [string, ...string[]]',
   'EnvIssue',
   'does not exist on type',
+  'is not an option',
+  'pass its value',
 ];
 // What it must not say: a `never` key of another kind of definition was compared instead, or the keys of something
 // that is no definition (an array's `0`, `1`) were checked one by one as unknown keys.
@@ -112,7 +115,7 @@ for (const name of fixtures) {
     }
     if (![...NAMES_THE_PROBLEM, ...ownNames].some((name) => diagnostic.text.includes(name))) {
       problems.push(
-        `the error on line ${line} names neither the schema, the parser's signature, VarDefinition, an enum's values, EnvIssue nor a key`,
+        `the error on line ${line} names neither the schema, the parser's signature, VarDefinition, an enum's values, EnvIssue, a key it reads, an option nor a public variable's value`,
       );
     }
     for (const wrong of WRONG_KIND) {

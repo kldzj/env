@@ -123,7 +123,21 @@ test('formatValue masks credentials', () => {
   assert.equal(formatValue('https://u:p@ss@host/x'), '"https://***@host/x"');
   // over-masking is accepted
   assert.equal(formatValue('https://example.com/a@b'), '"https://***@b"');
-  assert.equal(formatValue('mailto:x@y'), '"***@y"');
+  // a mailto: address is not a user and password: shown as it is, in any case
+  assert.equal(formatValue('mailto:x@y'), '"mailto:x@y"');
+  assert.equal(formatValue('MailTo:admin@example.com'), '"MailTo:admin@example.com"');
+  assert.equal(formatValue(' mailto:a@b.c'), '" mailto:a@b.c"');
+  // but with a ':' between mailto: and the last '@', what follows mailto: is a user and password, in any case and spacing
+  assert.equal(formatValue('mailto:user:password@host'), '"mailto:***@host"');
+  assert.equal(formatValue('MAILTO:user:password@host'), '"MAILTO:***@host"');
+  assert.equal(formatValue(' mailto:user:password@host'), '" mailto:***@host"');
+  // also in a list whose later item has credentials: the value is judged as a whole
+  assert.equal(formatValue('mailto:a@b.c,app:secret99@db'), '"mailto:***@db"');
+  assert.equal(formatValue('app:secret99@db,mailto:a@b.c'), '"***@b.c"');
+  // anything else before a ':' and an '@' is still masked
+  assert.equal(formatValue('app:secret@db'), '"***@db"');
+  assert.equal(formatValue('mailtox:secret@db'), '"***@db"');
+  assert.equal(formatValue('xmailto:secret@db'), '"***@db"');
   // no scheme and no ':' before the last '@': unchanged
   assert.equal(formatValue('x@y.com'), '"x@y.com"');
   assert.equal(formatValue('a/b@c'), '"a/b@c"');
@@ -165,6 +179,19 @@ test('redactValue masks the credentials a message echoes', () => {
   assert.equal(redactValue('no at sign here', 'a:b'), 'no at sign here');
   // an echo that is cut or escaped still loses the credentials only when the span appears verbatim
   assert.equal(redactValue('x', 'postgres://a:b@c'), 'x');
+});
+
+test('redactValue leaves a mailto: address alone, and still masks a user:password@', () => {
+  const mail = 'mailto:administrator@example.com';
+  assert.equal(redactValue(`cannot send to ${mail}`, mail), `cannot send to ${mail}`);
+  assert.equal(redactValue('cannot log in as app:hunter2pw@db', 'app:hunter2pw@db'), 'cannot log in as ***@db');
+  const login = 'mailto:operator:hunter2pw@mail.example';
+  assert.equal(
+    redactValue(`cannot send as ${login} (operator, hunter2pw)`, login),
+    'cannot send as mailto:***@mail.example (***, ***)',
+  );
+  const list = 'mailto:a@b.c,app:secret99@db';
+  assert.equal(redactValue(`bad list ${list}: secret99`, list), 'bad list mailto:***@db: ***');
 });
 
 test('redactValue masks the userinfo before its @, and a short or common piece nowhere else', () => {

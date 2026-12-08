@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Verifies the packed @kldzj/env inside real Next.js and Vite production builds, served and loaded in headless
-# Chromium, the public mismatch check under `next dev`, and parseEnv's `skip` option in a `next build` without the
-# server's environment. Manual check, not part of CI. Needs Node, npm and the Playwright Chromium in
+# Chromium, the public mismatch check under `next dev`, parseEnv's `skip` option in a `next build` without the
+# server's environment, the README's "Next.js: stop at startup" recipe under `next start` (instrumentation hook,
+# `onError: 'exit'`), and its Vite recipe that fails `vite build` (loadEnv in vite.config.ts). Manual check, not part
+# of CI. Needs Node, npm and the Playwright Chromium in
 # ~/.cache/ms-playwright (nothing is downloaded: the script fails if the matching browser is missing).
 #
 #   bash scripts/verify-bundlers.sh
@@ -19,6 +21,8 @@ NEXT_PORT=4311
 VITE_PORT=4312
 NEXT_DEV_PORT=4313
 NEXT_SKIP_PORT=4314
+NEXT_STARTUP_PORT=4315
+VITE_DEV_PORT=4316
 SITE_URL="https://verify.example"
 SITE_LABEL="next-bundle-check-42"
 API_URL="https://api.verify.example"
@@ -304,7 +308,7 @@ document.querySelector('#db-length')!.textContent = `DATABASE_URL has ${env.DATA
 EOF
 
 log "Install Vite app"
-install "$TARBALL" vite typescript
+install "$TARBALL" vite typescript zod @types/node
 VITE_V=$(node -p "require('vite/package.json').version")
 echo "vite $VITE_V"
 
@@ -695,5 +699,338 @@ fi
 if [[ $SKIP_FAILURES -ne 0 ]]; then skip_say "$SKIP_FAILURES next build skip check(s) FAILED"; exit 1; fi
 skip_say "next build skip checks passed"
 
+# ---------------------------------------------------------------------------------------------------------------
+# Next.js: stop at startup, the README's recipe. instrumentation.ts imports instrumentation-node.ts in the Node.js
+# runtime, which imports env.ts: `import 'server-only'` first, then parseEnv with { onError: 'exit', skip:
+# SKIP_ENV_CHECK === '1' }. Built with SKIP_ENV_CHECK=1 and no variables, as in the README's Dockerfile line.
+#   (a) the build succeeds;
+#   (b) next start with DATABASE_URL unset and SITE_URL not https exits with code 1 by itself, before any request,
+#       having printed the list of problems once, as the README shows it, without a stack trace;
+#   (c) control: next start with both variables set serves / with their values, and keeps running;
+#   (d) the README's reason for onError: 'exit': with the default onError, the same broken next start keeps running
+#       and answers 500;
+#   (e) server-only: a client component that imports env.ts fails next build, with server-only in the log.
+# ---------------------------------------------------------------------------------------------------------------
+log "next start: a broken environment stops the server at startup"
+STARTUP_DIR="$SCRATCH/next-startup"
+mkdir -p "$STARTUP_DIR/app"
+cp -a "$SCRATCH/next/package.json" "$SCRATCH/next/next.config.mjs" "$SCRATCH/next/tsconfig.json" "$STARTUP_DIR/"
+cp -a "$SCRATCH/next/app/layout.tsx" "$STARTUP_DIR/app/"
+cp -al "$SCRATCH/next/node_modules" "$STARTUP_DIR/node_modules"
+cd "$STARTUP_DIR"
+cat > instrumentation.ts <<'EOF'
+// instrumentation.ts, next to app/ (or in src/)
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    await import('./instrumentation-node');
+  }
+}
+EOF
+cat > instrumentation-node.ts <<'EOF'
+// instrumentation-node.ts: imported only in the Node.js runtime, never in the edge runtime
+import './env';
+EOF
+cat > env.ts <<'EOF'
+// env.ts
+import 'server-only';
+import { parseEnv } from '@kldzj/env';
+
+export const env = parseEnv(
+  {
+    DATABASE_URL: { type: 'url', secret: true },
+    SITE_URL: { type: 'url', protocols: ['https'] },
+  },
+  { onError: 'exit', skip: process.env.SKIP_ENV_CHECK === '1' },
+);
+EOF
+cat > app/page.tsx <<'EOF'
+import { connection } from 'next/server';
+import { env } from '../env';
+
+export default async function Page() {
+  await connection(); // rendered per request, with the server's values
+  return (
+    <main>
+      <h1>Next.js: checked at startup</h1>
+      <p id="site-url">{env.SITE_URL}</p>
+      <p id="db-length">{`DATABASE_URL has ${env.DATABASE_URL.length} characters`}</p>
+    </main>
+  );
+}
+EOF
+STARTUP_CHECKS="$EVIDENCE_DIR/next-startup-checks.log"
+: > "$STARTUP_CHECKS"
+startup_say() { printf '%s\n' "$*" | tee -a "$STARTUP_CHECKS"; }
+STARTUP_FAILURES=0
+startup_check() { # name, ok (true/false), detail
+  if [[ $2 == true ]]; then startup_say "PASS  $1"; else startup_say "FAIL  $1"$'\n'"      $3"; STARTUP_FAILURES=$((STARTUP_FAILURES + 1)); fi
+}
+STARTUP_SITE="https://startup.verify.example"
+STARTUP_LIST=$'2 environment variables are invalid:\n  DATABASE_URL  is missing\n  SITE_URL      "http://startup.verify.example" is not an https URL'
+startup_say "next $(node -p "require('next/package.json').version"); server-only is not installed (Next.js handles the import itself)"
+
+STARTUP_BUILD_LOG="$EVIDENCE_DIR/next-startup-build.log"
+STARTUP_RC=0
+env -u DATABASE_URL -u SITE_URL NEXT_TELEMETRY_DISABLED=1 SKIP_ENV_CHECK=1 npx next build >"$STARTUP_BUILD_LOG" 2>&1 || STARTUP_RC=$?
+startup_say "--- SKIP_ENV_CHECK=1 next build, DATABASE_URL and SITE_URL unset: exited $STARTUP_RC (log: $STARTUP_BUILD_LOG)"
+startup_build_ok=false
+if [[ $STARTUP_RC -eq 0 ]] && ! grep -qF "EnvError" "$STARTUP_BUILD_LOG"; then startup_build_ok=true; fi
+startup_check "startup (a): SKIP_ENV_CHECK=1 next build succeeds with the recipe, with no EnvError in its log" \
+  "$startup_build_ok" "exit $STARTUP_RC; see $STARTUP_BUILD_LOG"
+
+if [[ $startup_build_ok == true ]]; then
+  # In the foreground, without a request: a server that stops at startup exits by itself; one that does not is
+  # stopped by timeout (exit 124).
+  STARTUP_LOG="$EVIDENCE_DIR/next-startup-broken.log"
+  STARTUP_RC=0
+  if listening "$NEXT_STARTUP_PORT"; then echo "port $NEXT_STARTUP_PORT is in use" >&2; exit 1; fi
+  env -u DATABASE_URL -u SKIP_ENV_CHECK NEXT_TELEMETRY_DISABLED=1 SITE_URL="http://startup.verify.example" \
+    timeout --kill-after=5 60 npx next start -p "$NEXT_STARTUP_PORT" -H 127.0.0.1 >"$STARTUP_LOG" 2>&1 || STARTUP_RC=$?
+  startup_say "--- next start, DATABASE_URL unset and SITE_URL=http://startup.verify.example, no request sent: exited $STARTUP_RC (log: $STARTUP_LOG)"
+  sed 's/^/      | /' "$STARTUP_LOG" | tee -a "$STARTUP_CHECKS"
+  startup_check "startup (b): next start exits with code 1 by itself (not stopped by the 60 s timeout)" \
+    "$([[ $STARTUP_RC -eq 1 ]] && echo true || echo false)" "exit $STARTUP_RC; see $STARTUP_LOG"
+  list_ok=false
+  if [[ "$(grep -cF 'environment variables are invalid' "$STARTUP_LOG")" == 1 ]] \
+    && node -e 'process.exit(require("fs").readFileSync(process.argv[1], "utf8").includes(process.argv[2]) ? 0 : 1)' \
+      "$STARTUP_LOG" "$STARTUP_LIST"; then
+    list_ok=true
+  fi
+  startup_check "startup (b): its output has the README's list of problems, once" "$list_ok" "see $STARTUP_LOG"
+  stack_ok=true
+  if grep -qE '^[[:space:]]+at |EnvError|Error \[' "$STARTUP_LOG"; then stack_ok=false; fi
+  startup_check "startup (b): its output has no stack trace and no error object" "$stack_ok" "see $STARTUP_LOG"
+
+  STARTUP_BODY="$EVIDENCE_DIR/next-startup-ok.html"
+  launch_server "$NEXT_STARTUP_PORT" "$STARTUP_DIR" "$EVIDENCE_DIR/next-startup-ok.log" env -u SKIP_ENV_CHECK \
+    NEXT_TELEMETRY_DISABLED=1 DATABASE_URL="$SECRET_DB" SITE_URL="$STARTUP_SITE" npx next start -p "$NEXT_STARTUP_PORT" -H 127.0.0.1
+  for _ in $(seq 1 60); do listening "$NEXT_STARTUP_PORT" && break; sleep 0.5; done
+  STARTUP_STATUS=$(curl -sS -o "$STARTUP_BODY" -w '%{http_code}' --max-time 60 "http://127.0.0.1:$NEXT_STARTUP_PORT/" || true)
+  sleep 1
+  still_up=false
+  listening "$NEXT_STARTUP_PORT" && still_up=true
+  stop_servers
+  for _ in $(seq 1 60); do listening "$NEXT_STARTUP_PORT" || break; sleep 0.5; done
+  served_ok=false
+  if [[ $STARTUP_STATUS == 200 && $still_up == true ]] && grep -qF "<p id=\"site-url\">$STARTUP_SITE</p>" "$STARTUP_BODY" \
+    && grep -qF "DATABASE_URL has ${#SECRET_DB} characters" "$STARTUP_BODY"; then served_ok=true; fi
+  startup_say "--- next start with both variables set: GET / answered HTTP $STARTUP_STATUS, still listening after it: $still_up"
+  startup_check "startup (c): control, with the variables set next start serves / with their values and keeps running" \
+    "$served_ok" "HTTP $STARTUP_STATUS; see $STARTUP_BODY and $EVIDENCE_DIR/next-startup-ok.log"
+else
+  startup_check "startup (b), (c): next start" false "not run: the build failed"
+fi
+
+# (d) the recipe without onError: 'exit'
+THROW_DIR="$SCRATCH/next-startup-throw"
+mkdir -p "$THROW_DIR"
+cp -a "$STARTUP_DIR/package.json" "$STARTUP_DIR/next.config.mjs" "$STARTUP_DIR/tsconfig.json" "$STARTUP_DIR/app" \
+  "$STARTUP_DIR/instrumentation.ts" "$STARTUP_DIR/instrumentation-node.ts" "$THROW_DIR/"
+sed "s/{ onError: 'exit', skip/{ skip/" "$STARTUP_DIR/env.ts" > "$THROW_DIR/env.ts"
+cp -al "$STARTUP_DIR/node_modules" "$THROW_DIR/node_modules"
+cd "$THROW_DIR"
+THROW_RC=0
+env -u DATABASE_URL -u SITE_URL NEXT_TELEMETRY_DISABLED=1 SKIP_ENV_CHECK=1 npx next build \
+  >"$EVIDENCE_DIR/next-startup-throw-build.log" 2>&1 || THROW_RC=$?
+if [[ $THROW_RC -eq 0 ]]; then
+  THROW_LOG="$EVIDENCE_DIR/next-startup-throw.log"
+  launch_server "$NEXT_STARTUP_PORT" "$THROW_DIR" "$THROW_LOG" env -u DATABASE_URL -u SKIP_ENV_CHECK \
+    NEXT_TELEMETRY_DISABLED=1 SITE_URL="http://startup.verify.example" npx next start -p "$NEXT_STARTUP_PORT" -H 127.0.0.1
+  for _ in $(seq 1 60); do listening "$NEXT_STARTUP_PORT" && break; sleep 0.5; done
+  THROW_STATUS=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 "http://127.0.0.1:$NEXT_STARTUP_PORT/" || true)
+  sleep 1
+  throw_up=false
+  listening "$NEXT_STARTUP_PORT" && throw_up=true
+  stop_servers
+  for _ in $(seq 1 60); do listening "$NEXT_STARTUP_PORT" || break; sleep 0.5; done
+  startup_say "--- without onError: 'exit', the same broken environment: GET / answered HTTP $THROW_STATUS, still listening after it: $throw_up (log: $THROW_LOG)"
+  throw_ok=false
+  [[ $THROW_STATUS == 500 && $throw_up == true ]] && grep -qF "environment variables are invalid" "$THROW_LOG" && throw_ok=true
+  startup_check "startup (d): without onError: 'exit', next start logs the error and keeps running, answering 500" \
+    "$throw_ok" "HTTP $THROW_STATUS, listening: $throw_up; see $THROW_LOG"
+else
+  startup_check "startup (d): without onError: 'exit'" false "the build failed: see $EVIDENCE_DIR/next-startup-throw-build.log"
+fi
+
+# (e) server-only turns a client component's import of env.ts into a build error
+CLIENT_DIR="$SCRATCH/next-startup-client"
+mkdir -p "$CLIENT_DIR"
+cp -a "$STARTUP_DIR/package.json" "$STARTUP_DIR/next.config.mjs" "$STARTUP_DIR/tsconfig.json" "$STARTUP_DIR/app" \
+  "$STARTUP_DIR/instrumentation.ts" "$STARTUP_DIR/instrumentation-node.ts" "$STARTUP_DIR/env.ts" "$CLIENT_DIR/"
+cp -al "$STARTUP_DIR/node_modules" "$CLIENT_DIR/node_modules"
+mkdir -p "$CLIENT_DIR/app/client-import"
+cat > "$CLIENT_DIR/app/client-import/server-view.tsx" <<'EOF'
+'use client';
+
+import { env } from '../../env';
+
+export default function ServerView() {
+  return <p>DATABASE_URL has {env.DATABASE_URL.length} characters</p>;
+}
+EOF
+cat > "$CLIENT_DIR/app/client-import/page.tsx" <<'EOF'
+import ServerView from './server-view';
+
+export default function Page() {
+  return <ServerView />;
+}
+EOF
+cd "$CLIENT_DIR"
+CLIENT_LOG="$EVIDENCE_DIR/next-startup-client-build.log"
+CLIENT_RC=0
+env -u DATABASE_URL -u SITE_URL NEXT_TELEMETRY_DISABLED=1 SKIP_ENV_CHECK=1 npx next build >"$CLIENT_LOG" 2>&1 || CLIENT_RC=$?
+startup_say "--- a client component importing env.ts (server-only first): next build exited $CLIENT_RC (log: $CLIENT_LOG)"
+grep -m3 -iF "server-only" "$CLIENT_LOG" | sed 's/^/      build log: /' | tee -a "$STARTUP_CHECKS" || true
+client_ok=false
+[[ $CLIENT_RC -ne 0 ]] && grep -qiF "server-only" "$CLIENT_LOG" && client_ok=true
+startup_check "startup (e): with import 'server-only' first in env.ts, a client component importing it fails next build" \
+  "$client_ok" "exit $CLIENT_RC; see $CLIENT_LOG"
+if [[ $STARTUP_FAILURES -ne 0 ]]; then startup_say "$STARTUP_FAILURES next start check(s) FAILED"; exit 1; fi
+startup_say "next start checks passed"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Vite: fail the build, the README's recipe. src/env.definition.ts holds the definition (zod and a built-in type);
+# src/env.public.ts reads it with import.meta.env, and vite.config.ts checks it with loadEnv(mode, process.cwd(),
+# 'VITE_'), importing the definition with its .ts extension.
+#   (types) tsc accepts the config with the tsconfig.node.json of Vite's templates (create-vite 9.4);
+#   (a) vite build with VITE_API_URL missing fails, and prints the list of problems, without Vite's warning about
+#       config imports;
+#   (b) with an invalid VITE_API_URL in .env, it fails with that value's problem (loadEnv reads the files);
+#   (c) control: with VITE_API_URL set, it succeeds, and the value is in the bundle;
+#   (d) the dev server with VITE_API_URL missing exits with code 1 by itself, with the list.
+# ---------------------------------------------------------------------------------------------------------------
+log "vite build: the config recipe fails the build on a missing VITE_ variable"
+VBUILD_DIR="$SCRATCH/vite-build"
+mkdir -p "$VBUILD_DIR/src"
+cp -a "$SCRATCH/vite/package.json" "$VBUILD_DIR/"
+cp -al "$SCRATCH/vite/node_modules" "$VBUILD_DIR/node_modules"
+cd "$VBUILD_DIR"
+cat > src/env.definition.ts <<'EOF'
+// src/env.definition.ts
+import type { PublicEnvDefinition } from '@kldzj/env/public';
+import * as z from 'zod';
+
+export const publicDefinition = {
+  VITE_API_URL: z.url(),
+  VITE_DEBUG: { type: 'boolean', default: false },
+} as const satisfies PublicEnvDefinition;
+EOF
+cat > src/env.public.ts <<'EOF'
+// src/env.public.ts
+import { parsePublicEnv } from '@kldzj/env/public';
+import { publicDefinition } from './env.definition';
+
+export const publicEnv = parsePublicEnv(publicDefinition, { env: import.meta.env });
+EOF
+cat > vite.config.ts <<'EOF'
+// vite.config.ts
+import { defineConfig, loadEnv } from 'vite';
+import { parsePublicEnv } from '@kldzj/env/public';
+import { publicDefinition } from './src/env.definition.ts';
+
+export default defineConfig(({ mode }) => {
+  // the VITE_ variables of this mode's .env files and of the environment, as Vite builds them in
+  parsePublicEnv(publicDefinition, { env: loadEnv(mode, process.cwd(), 'VITE_') });
+  return {};
+});
+EOF
+# create-vite 9.4's template-react-ts/tsconfig.node.json, without its tsBuildInfoFile
+cat > tsconfig.node.json <<'EOF'
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "skipLibCheck": true,
+    "module": "nodenext",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["vite.config.ts"]
+}
+EOF
+cat > index.html <<'EOF'
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Vite: checked at build time</title></head>
+  <body>
+    <p id="api-url">loading</p>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+EOF
+cat > src/main.ts <<'EOF'
+import { publicEnv } from './env.public';
+
+document.querySelector('#api-url')!.textContent = publicEnv.VITE_API_URL;
+EOF
+VBUILD_CHECKS="$EVIDENCE_DIR/vite-build-checks.log"
+: > "$VBUILD_CHECKS"
+vbuild_say() { printf '%s\n' "$*" | tee -a "$VBUILD_CHECKS"; }
+VBUILD_FAILURES=0
+vbuild_check() { # name, ok (true/false), detail
+  if [[ $2 == true ]]; then vbuild_say "PASS  $1"; else vbuild_say "FAIL  $1"$'\n'"      $3"; VBUILD_FAILURES=$((VBUILD_FAILURES + 1)); fi
+}
+vbuild() { # label, VITE_API_URL value ('' leaves it unset)
+  local label=$1 value=$2
+  rm -rf dist
+  VBUILD_LOG="$EVIDENCE_DIR/vite-build-$label.log"
+  VBUILD_RC=0
+  if [[ -n "$value" ]]; then
+    env -u VITE_DEBUG VITE_API_URL="$value" npx vite build >"$VBUILD_LOG" 2>&1 || VBUILD_RC=$?
+  else
+    env -u VITE_API_URL -u VITE_DEBUG npx vite build >"$VBUILD_LOG" 2>&1 || VBUILD_RC=$?
+  fi
+  vbuild_say "--- $label: vite build exited $VBUILD_RC (log: $VBUILD_LOG)"
+}
+vbuild_say "vite $(node -p "require('vite/package.json').version"), zod $(node -p "require('zod/package.json').version")"
+types_ok=false
+npx tsc -p tsconfig.node.json >"$EVIDENCE_DIR/vite-build-tsc.log" 2>&1 && types_ok=true
+vbuild_check "vite (types): tsc accepts vite.config.ts with the tsconfig.node.json of Vite's templates" "$types_ok" \
+  "see $EVIDENCE_DIR/vite-build-tsc.log"
+
+vbuild missing ""
+missing_ok=false
+if [[ $VBUILD_RC -ne 0 ]] && grep -qF "1 environment variable is invalid:" "$VBUILD_LOG" \
+  && grep -qE 'VITE_API_URL +is missing' "$VBUILD_LOG" && [[ ! -e dist/index.html ]] \
+  && ! grep -qF "configLoader" "$VBUILD_LOG"; then missing_ok=true; fi
+vbuild_check "vite (a): with VITE_API_URL missing, vite build fails with \"VITE_API_URL  is missing\", writes no dist/index.html, and warns of nothing" \
+  "$missing_ok" "exit $VBUILD_RC; see $VBUILD_LOG"
+grep -m1 -E 'VITE_API_URL +is missing' "$VBUILD_LOG" | sed 's/^/      build log: /' | tee -a "$VBUILD_CHECKS" || true
+
+printf 'VITE_API_URL=not-a-url\n' > .env
+vbuild invalid-in-dotenv ""
+rm .env
+dotenv_ok=false
+if [[ $VBUILD_RC -ne 0 ]] && grep -qF '"not-a-url": Invalid URL' "$VBUILD_LOG"; then dotenv_ok=true; fi
+vbuild_check "vite (b): with VITE_API_URL=not-a-url in .env, vite build fails with that value's problem" \
+  "$dotenv_ok" "exit $VBUILD_RC; see $VBUILD_LOG"
+
+vbuild control "$API_URL"
+control_ok=false
+if [[ $VBUILD_RC -eq 0 ]] && grep -rqF "$API_URL" dist/assets; then control_ok=true; fi
+vbuild_check "vite (c): control, with VITE_API_URL set vite build succeeds and the value is in the bundle" \
+  "$control_ok" "exit $VBUILD_RC; see $VBUILD_LOG"
+
+# In the foreground: a dev server that stops exits by itself; one that does not is stopped by timeout (exit 124).
+VDEV_LOG="$EVIDENCE_DIR/vite-dev-missing.log"
+VDEV_RC=0
+if listening "$VITE_DEV_PORT"; then echo "port $VITE_DEV_PORT is in use" >&2; exit 1; fi
+env -u VITE_API_URL -u VITE_DEBUG timeout --kill-after=5 60 npx vite --port "$VITE_DEV_PORT" --strictPort --host 127.0.0.1 \
+  >"$VDEV_LOG" 2>&1 || VDEV_RC=$?
+vbuild_say "--- dev server, VITE_API_URL missing: exited $VDEV_RC (log: $VDEV_LOG)"
+dev_ok=false
+if [[ $VDEV_RC -eq 1 ]] && grep -qE 'VITE_API_URL +is missing' "$VDEV_LOG"; then dev_ok=true; fi
+vbuild_check "vite (d): with VITE_API_URL missing, the dev server exits with code 1 by itself, with the list" \
+  "$dev_ok" "exit $VDEV_RC; see $VDEV_LOG"
+if [[ $VBUILD_FAILURES -ne 0 ]]; then vbuild_say "$VBUILD_FAILURES vite build check(s) FAILED"; exit 1; fi
+vbuild_say "vite build checks passed"
+
 echo
-echo "verify-bundlers: all checks passed, next dev and next build with skip included (next $NEXT_V, react $REACT_V, vite $VITE_V, typescript $TS_V, playwright $PLAYWRIGHT_VERSION)"
+echo "verify-bundlers: all checks passed, next dev, next build with skip, next start at startup and vite build with the config check included (next $NEXT_V, react $REACT_V, vite $VITE_V, typescript $TS_V, playwright $PLAYWRIGHT_VERSION)"

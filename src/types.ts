@@ -7,7 +7,7 @@ interface BuiltinFields<T> {
   default?: T;
   /** Without a `default`, an unset or empty variable becomes `undefined` instead of an error. */
   optional?: boolean;
-  /** Never show the value: a problem reads only "is missing" or "is invalid (value hidden)". */
+  /** Never show the value: a problem says what is wrong without it, such as "is not a port (1–65535)". */
   secret?: boolean;
 }
 
@@ -36,9 +36,16 @@ export interface PortVar extends BuiltinFields<number> {
   type: 'port';
 }
 
-/** A URL with a scheme (`https://…`, `postgres://…`), returned as given. */
+/** A URL of the form `scheme://…` (`https://…`, `postgres://…`), returned as given. http and https need a host. */
 export interface UrlVar extends BuiltinFields<string> {
   type: 'url';
+  /** The schemes the URL may have, without the colon, matched in any case: `['http', 'https']`. At least one. */
+  protocols?: readonly string[];
+}
+
+/** `UrlVar` as `protocols: []` is checked against: the error says one scheme is needed. */
+interface UrlVarWithProtocols extends UrlVar {
+  protocols: readonly [string, ...string[]];
 }
 
 /** One of `values`, matched exactly (case-sensitive). A definition needs at least one value. */
@@ -52,6 +59,29 @@ export interface ListVar extends BuiltinFields<readonly string[]> {
   type: 'list' | 'array';
   separator?: string;
 }
+
+/**
+ * A list whose items are checked: split as `ListVar` is, then each item must pass `item`, and the result is a list
+ * of their values (`default` is a list of them too).
+ */
+export interface ListOfVar<I extends ListItem = ListItem> extends BuiltinFields<readonly ItemOutput<I>[]> {
+  type: 'list' | 'array';
+  separator?: string;
+  /**
+   * Each item's type: a Standard Schema (`z.email()`) or a built-in type without the list's own options
+   * (`{ type: 'integer' }`, `{ type: 'url', protocols: ['https'] }`).
+   */
+  item: I;
+}
+
+/** A built-in type as a list's `item`: its `type` and own options, not those of the list (`default`, `optional`, `secret`, `separator`). */
+export type BuiltinItem =
+  | { type: 'string' | 'number' | 'integer' | 'boolean' | 'port' | 'json' }
+  | { type: 'url'; protocols?: readonly string[] }
+  | { type: 'enum'; values: readonly string[] };
+
+/** What a list's `item` can be: a Standard Schema or a built-in type. */
+export type ListItem = StandardSchemaV1 | BuiltinItem;
 
 /** Anything `JSON.parse` accepts. */
 export interface JsonVar extends BuiltinFields<unknown> {
@@ -68,6 +98,7 @@ export type BuiltinVar =
   | UrlVar
   | EnumVar
   | ListVar
+  | ListOfVar
   | JsonVar;
 
 /**
@@ -80,8 +111,8 @@ export type BuiltinVar =
 export interface SchemaVar<S extends StandardSchemaV1 = StandardSchemaV1> {
   schema: S;
   /**
-   * Never show the value or the schema's message: a problem reads only "is missing" or "is invalid (value hidden)" (an
-   * async schema's issue, which carries no value, reads as usual).
+   * Never show the value: a problem reads "is invalid: " and the schema's message with the value, quoted text and
+   * pieces of the value masked as "***" (or "is invalid (value hidden)" when nothing readable is left).
    */
   secret?: boolean;
   /** Not here: put the default in the schema, such as `z.coerce.number().default(3000)`. */
@@ -101,7 +132,11 @@ export interface ParserVar<T = unknown> {
   parser: (value: string, definition: ParserVar) => T;
   /** An unset or empty variable becomes `undefined` instead of an error. */
   optional?: boolean;
-  /** Never show the value or the parser's error message: a problem reads only "is missing" or "is invalid (value hidden)". */
+  /**
+   * Never show the value: a problem reads "is invalid: " and the parser's error message with the value, quoted text and
+   * pieces of the value masked as "***" (or "is invalid (value hidden)" when nothing readable is left). Don't put the
+   * value in that message.
+   */
   secret?: boolean;
   /** Used as given for an unset or empty variable, without calling the parser (as in v1). */
   default?: T;
@@ -139,6 +174,15 @@ type Unset<V> = V extends { default: infer D }
       : never
     : never;
 
+/** The type of one value of a list's `item` (`string` without one). */
+export type ItemOutput<I> = I extends StandardSchemaV1
+  ? StandardSchemaV1.InferOutput<I>
+  : I extends { type: 'enum'; values: infer A extends readonly string[] }
+    ? A[number]
+    : I extends { type: infer K extends keyof BuiltinOutputs }
+      ? BuiltinOutputs[K]
+      : string;
+
 /** The type a variable definition produces. */
 export type VarOutput<V> = V extends StandardSchemaV1
   ? StandardSchemaV1.InferOutput<V>
@@ -148,9 +192,11 @@ export type VarOutput<V> = V extends StandardSchemaV1
       ? T | Unset<V>
       : V extends { type: 'enum'; values: infer A extends readonly string[] }
         ? A[number] | Unset<V>
-        : V extends { type: infer K extends keyof BuiltinOutputs }
-          ? BuiltinOutputs[K] | Unset<V>
-          : never;
+        : V extends { type: 'list' | 'array'; item: infer I }
+          ? ItemOutput<I>[] | Unset<V>
+          : V extends { type: infer K extends keyof BuiltinOutputs }
+            ? BuiltinOutputs[K] | Unset<V>
+            : never;
 
 /** The built-in interface for each `type`. */
 interface BuiltinVars {
@@ -166,6 +212,76 @@ interface BuiltinVars {
   json: JsonVar;
 }
 
+/** The built-in types a list's `item` can have, with what each is checked against. */
+interface BuiltinItems {
+  string: { type: 'string' };
+  number: { type: 'number' };
+  integer: { type: 'integer' };
+  boolean: { type: 'boolean' };
+  port: { type: 'port' };
+  url: { type: 'url'; protocols?: readonly string[] };
+  json: { type: 'json' };
+}
+
+/**
+ * What a Standard Schema `E` is checked against: `E` itself when it is one, so that a definition with a mistake
+ * elsewhere keeps the schema's output type, or `StandardSchemaV1`, which the error then names (a schema library's
+ * function not called, a schema from an older library version).
+ */
+export type CheckedSchema<E> = E extends StandardSchemaV1 ? E : StandardSchemaV1;
+
+/** An enum item's `values`, as checked: at least one. */
+type ItemValues<I> = I extends { values: infer V extends readonly string[] }
+  ? V extends readonly []
+    ? readonly [string, ...string[]]
+    : V
+  : readonly [string, ...string[]];
+
+/**
+ * The interface a list's `item` is checked against, chosen as `RouteVar` chooses a variable's. A `type` that an item
+ * cannot have (`list`) is compared with the types it can; a function or an object with methods, with `StandardSchemaV1`
+ * (a schema library's function not called).
+ */
+type RouteItem<I> = '~standard' extends keyof I
+  ? StandardSchemaV1
+  : I extends { type: 'enum' }
+    ? { type: 'enum'; values: ItemValues<I> }
+    : I extends { type: 'url'; protocols: readonly [] }
+      ? { type: 'url'; protocols: readonly [string, ...string[]] }
+      : I extends { type: infer T extends keyof BuiltinItems }
+        ? BuiltinItems[T]
+        : 'type' extends keyof I
+          ? { type: 'string' | 'number' | 'integer' | 'boolean' | 'port' | 'url' | 'enum' | 'json' }
+          : I extends (...args: never) => unknown
+            ? StandardSchemaV1
+            : I extends object
+              ? [HasMethods<I>] extends [true]
+                ? StandardSchemaV1
+                : ListItem
+              : ListItem;
+
+/** What a list's `item` is checked against: the interface its keys choose, without other keys. */
+type CheckedItem<I> = I extends unknown
+  ? RouteItem<I> extends StandardSchemaV1
+    ? CheckedSchema<I>
+    : I extends object
+      ? NoUnknownKeys<I, RouteItem<I>, "a list's item">
+      : RouteItem<I>
+  : never;
+
+/** `ListOfVar` as a list with an `item` is checked against: the item checked, and `default` a list of its values. */
+interface CheckedListOfVar<I, T> extends BuiltinFields<readonly T[]> {
+  type: 'list' | 'array';
+  separator?: string;
+  /** Each item's type: a Standard Schema or a built-in type without the list's own options. */
+  item: I;
+}
+
+/** `ListVar` with `item: undefined`, which the runtime reads as no item. */
+interface ListVarWithoutItem extends ListVar {
+  item?: undefined;
+}
+
 /**
  * What `E`'s parser returns, so that its `default`, which is returned as given, must be of that type; `unknown` when the
  * parser is not a function (the error then names the parser's signature).
@@ -173,13 +289,18 @@ interface BuiltinVars {
 type ParserOutput<E> = E extends { parser: (value: string, definition: never) => infer T } ? T : unknown;
 
 /**
- * `SchemaVar` as a definition is checked against it: `parser` may be there too, as `undefined` (the runtime treats an
- * `undefined` key as absent). `SchemaVar` itself leaves `parser` out, so that in the `VarDefinition` union only
- * `ParserVar` has it, and an error about a parser compares it with `ParserVar`.
+ * `SchemaVar` as a definition is checked against it. The keys that do not go next to a schema may be there as
+ * `undefined` (the runtime treats an `undefined` key as absent); any other value is an error that says what to do.
+ * `SchemaVar` itself leaves `parser` out, so that in the `VarDefinition` union only `ParserVar` has it, and an error
+ * about a parser compares it with `ParserVar`.
  */
-interface CheckedSchemaVar extends SchemaVar {
-  /** Not here: a variable has a schema or a parser. */
-  parser?: never;
+interface CheckedSchemaVar<S extends StandardSchemaV1 = StandardSchemaV1> {
+  schema: S;
+  secret?: boolean;
+  default?: 'default is not an option next to a schema: put the default in the schema';
+  optional?: 'optional is not an option next to a schema: make the schema optional';
+  type?: 'type is not an option next to a schema: a variable has a schema or a type';
+  parser?: 'parser is not an option next to a schema: a variable has a schema or a parser';
 }
 
 /** The keys of every member of a union (`keyof` of a union has only the keys all members share). */
@@ -231,34 +352,42 @@ type HasMethods<E> = IsMany<MethodKey<E>>;
 export type RouteVar<E> = '~standard' extends keyof E
   ? StandardSchemaV1
   : 'schema' extends PresentKey<E>
-    ? CheckedSchemaVar
+    ? CheckedSchemaVar<E extends { schema: infer S } ? CheckedSchema<S> : StandardSchemaV1>
     : 'parser' extends PresentKey<E>
       ? ParserVar<ParserOutput<E>>
       : E extends { type: 'enum'; values: infer V extends readonly string[] }
         ? V extends readonly []
           ? EnumVar<readonly [string, ...string[]]> // `values: []`, which the runtime rejects: the error says one is needed
           : EnumVar<V>
-        : E extends { type: infer T extends keyof BuiltinVars }
-          ? BuiltinVars[T]
-          : 'type' extends PresentKey<E>
-            ? BuiltinVar
-            : E extends readonly unknown[]
-              ? VarDefinition // an array has methods too, but is not a schema
-              : E extends (...args: never) => unknown
-                ? StandardSchemaV1
-                : E extends object
-                  ? [HasMethods<E>] extends [true]
+        : E extends { type: 'url'; protocols: readonly [] }
+          ? UrlVarWithProtocols // as an enum's `values: []`
+          : E extends { type: 'list' | 'array'; item: infer I }
+            ? [I] extends [undefined]
+              ? ListVarWithoutItem
+              : CheckedListOfVar<CheckedItem<I>, ItemOutput<I>>
+            : E extends { type: infer T extends keyof BuiltinVars }
+              ? BuiltinVars[T]
+              : 'type' extends PresentKey<E>
+                ? BuiltinVar
+                : E extends readonly unknown[]
+                  ? VarDefinition // an array has methods too, but is not a schema
+                  : E extends (...args: never) => unknown
                     ? StandardSchemaV1
-                    : VarDefinition
-                  : VarDefinition; // not an object, such as 'number'
+                    : E extends object
+                      ? [HasMethods<E>] extends [true]
+                        ? StandardSchemaV1
+                        : VarDefinition
+                      : VarDefinition; // not an object, such as 'number'
 
 /**
- * `R`, with every key that `E` has ({@link PresentKey}) and `R` does not mapped to `never`, so a misspelt key is an
- * error at that key.
+ * `R`, with every key that `E` has ({@link PresentKey}) and `R` does not mapped to a message that names it, so a
+ * misspelt key is an error at that key that says so: `Type 'true' is not assignable to type '"secrte is not an option
+ * of this variable"'` (TypeScript quotes the message; quotes inside it would show escaped). `Of` names what the key is
+ * on.
  */
-export type NoUnknownKeys<E, R> = [Exclude<PresentKey<E>, KeysOf<R>>] extends [never]
+export type NoUnknownKeys<E, R, Of extends string = 'this variable'> = [Exclude<PresentKey<E>, KeysOf<R>>] extends [never]
   ? R
-  : R & { readonly [K in Exclude<PresentKey<E>, KeysOf<R>>]: never };
+  : R & { readonly [K in Exclude<PresentKey<E>, KeysOf<R>>]: `${K & (string | number)} is not an option of ${Of}` };
 
 /**
  * What one variable's definition `E` is checked against: the interface its keys choose ({@link RouteVar}), without
@@ -269,7 +398,7 @@ export type NoUnknownKeys<E, R> = [Exclude<PresentKey<E>, KeysOf<R>>] extends [n
  */
 type CheckedVar<E> = E extends unknown
   ? RouteVar<E> extends StandardSchemaV1
-    ? StandardSchemaV1
+    ? CheckedSchema<E>
     : E extends readonly unknown[]
       ? RouteVar<E>
       : E extends object
@@ -346,6 +475,14 @@ export interface ParseEnvOptions<D extends EnvDefinition = EnvDefinition> {
    * there, and reading one throws an `EnvError` that says checking was skipped. Never set it when the app runs.
    */
   skip?: boolean;
+  /**
+   * What to do with an `EnvError` (bad values, a check's issue, or a bad definition): `'throw'` it (the default), or
+   * `'exit'`: write its message, the list of problems, to stderr and exit the process with code 1, so a server stops at
+   * startup without a stack trace. Any other error is thrown either way. With `skip`, nothing exits. Where the process
+   * cannot exit, the error is thrown: in browser code, in Next.js's edge runtime (whose `process.exit` throws), and
+   * where `process.exit` is a test runner's stub that throws or returns. Under a test runner, keep the default.
+   */
+  onError?: 'throw' | 'exit';
   /**
    * Rules across variables, such as "production needs `SITE_URL`". They run after every variable is read, also when
    * some are invalid, and their issues join the variables' issues in the one `EnvError`. Each issue is named after the

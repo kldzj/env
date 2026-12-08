@@ -8,6 +8,8 @@ import {
   type EnvCheck,
   type EnvDefinition,
   type EnvIssue,
+  type ListItem,
+  type ListOfVar,
   type ListVar,
   type NumberVar,
   type ParserVar,
@@ -15,10 +17,12 @@ import {
   type SchemaVar,
   type StandardSchemaV1,
   type StringVar,
+  type UrlVar,
   type VarDefinition,
 } from '@kldzj/env';
 // v1's type exports, as v1 users import them (Env is deprecated in favour of EnvDefinition)
 import type { Env, ParsedEnv, ParseEnvOptions } from '@kldzj/env';
+import * as z from 'zod';
 
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Expect<T extends true> = T;
@@ -212,6 +216,29 @@ const broken = parseEnv({
   LOG_LEVEL: { type: 'enum', values: LEVELS, default: 'trace' },
 });
 export const brokenStart = broken.START;
+// a misspelt key is reported at that key, and the other variables keep their types: schemas, wrapped schemas, lists
+// of a schema's values and parsers (a bad definition falls back to the constraint, which keeps them). Not with a
+// parser whose parameter is untyped: TypeScript then falls back to the indexable shape, as `broken` above shows.
+const misspelt = parseEnv(
+  {
+    // @ts-expect-error the only error: secrte is not an option of this variable
+    DATABASE_URL: { type: 'url', secrte: true },
+    ORIGINS: z.string().transform((s) => s.split(',')),
+    WRAPPED: { schema: z.coerce.number(), secret: true },
+    ADMINS: { type: 'list', item: z.email() },
+    AT: { parser: (value: string) => new Date(value) },
+    PORT: { type: 'port', default: 3000 },
+  },
+  { env: {}, checks: [(env) => env.PORT === 1 && { name: 'PORT', message: 'is 1' }] },
+);
+export type Misspelt = [
+  Expect<Equals<typeof misspelt.DATABASE_URL, string>>,
+  Expect<Equals<typeof misspelt.ORIGINS, string[]>>,
+  Expect<Equals<typeof misspelt.WRAPPED, number>>,
+  Expect<Equals<typeof misspelt.ADMINS, string[]>>,
+  Expect<Equals<typeof misspelt.AT, Date>>,
+  Expect<Equals<typeof misspelt.PORT, number>>,
+];
 // a generic wrapper constrains its definition the same way
 function loadEnv<const D extends CheckedDefinition<D>>(definition: D) {
   return parseEnv(definition, { env: {} });
@@ -422,6 +449,100 @@ export type WrappedVars = [
 ];
 // @ts-expect-error and the wrapper keeps the check
 wrap({ A: { type: 'string', secrte: true } });
+
+// url: protocols are scheme names, at least one; a list of strings from elsewhere compiles too (as enum's values)
+declare const schemes: string[];
+const urls = parseEnv(
+  {
+    SITE: { type: 'url', protocols: ['http', 'https'] },
+    SITE_OPTIONAL: { type: 'url', protocols: ['https'], optional: true },
+    FROM_LIST: { type: 'url', protocols: schemes },
+    ANY: { type: 'url' },
+  },
+  { env: {} },
+);
+export type Urls = [
+  Expect<Equals<typeof urls.SITE, string>>,
+  Expect<Equals<typeof urls.SITE_OPTIONAL, string | undefined>>,
+  Expect<Equals<typeof urls.FROM_LIST, string>>,
+  Expect<Equals<typeof urls.ANY, string>>,
+];
+export const keptUrl = { type: 'url', protocols: ['https'] } as const satisfies UrlVar;
+export const annotatedUrl: UrlVar = { type: 'url', protocols: ['postgres', 'postgresql'], secret: true };
+// @ts-expect-error at least one scheme
+parseEnv({ A: { type: 'url', protocols: [] } });
+// @ts-expect-error a list, not one scheme
+parseEnv({ A: { type: 'url', protocols: 'https' } });
+// @ts-expect-error protocols is a url's key
+parseEnv({ A: { type: 'string', protocols: ['https'] } });
+
+// list with item: each item checked, the result a list of the item's values, the default a list of them
+declare const someItem: ListItem;
+const lists = parseEnv(
+  {
+    PORTS: { type: 'list', item: { type: 'port' } },
+    WEIGHTS: { type: 'array', item: { type: 'number' }, separator: ';' },
+    FLAGS: { type: 'list', item: { type: 'boolean' }, optional: true },
+    REGIONS: { type: 'list', item: { type: 'enum', values: ['eu', 'us'] }, default: ['eu'] },
+    HOOKS: { type: 'list', item: { type: 'url', protocols: ['https'] }, secret: true },
+    BLOBS: { type: 'list', item: { type: 'json' } },
+    NAMES: { type: 'list', item: { type: 'string' } },
+    NONE: { type: 'list', item: undefined },
+    WIDE: { type: 'list', item: someItem },
+  },
+  { env: {} },
+);
+export type Lists = [
+  Expect<Equals<typeof lists.PORTS, number[]>>,
+  Expect<Equals<typeof lists.WEIGHTS, number[]>>,
+  Expect<Equals<typeof lists.FLAGS, boolean[] | undefined>>,
+  Expect<Equals<typeof lists.REGIONS, ('eu' | 'us')[]>>,
+  Expect<Equals<typeof lists.HOOKS, string[]>>,
+  Expect<Equals<typeof lists.BLOBS, unknown[]>>,
+  Expect<Equals<typeof lists.NAMES, string[]>>,
+  Expect<Equals<typeof lists.NONE, string[]>>,
+  Expect<Equals<typeof lists.WIDE, unknown[]>>,
+];
+export const keptList = { type: 'list', item: { type: 'integer' }, default: [1] } as const satisfies ListOfVar;
+export const annotatedListOf: ListOfVar<{ type: 'port' }> = { type: 'list', item: { type: 'port' }, default: [80] };
+export const listInDefinition = { A: { type: 'list', item: { type: 'port' }, default: [80] } } satisfies EnvDefinition;
+export type ListInDefinition = Expect<Equals<ParsedEnv<typeof listInDefinition>['A'], number[]>>;
+// @ts-expect-error the default is a list of the item's values
+parseEnv({ A: { type: 'list', item: { type: 'port' }, default: ['80'] } });
+// @ts-expect-error and of an enum item's values
+parseEnv({ A: { type: 'list', item: { type: 'enum', values: ['eu'] }, default: ['us'] } });
+// @ts-expect-error default belongs to the list
+parseEnv({ A: { type: 'list', item: { type: 'port', default: 80 } } });
+// @ts-expect-error optional belongs to the list
+parseEnv({ A: { type: 'list', item: { type: 'port', optional: true } } });
+// @ts-expect-error secret belongs to the list
+parseEnv({ A: { type: 'list', item: { type: 'port', secret: true } } });
+// @ts-expect-error separator belongs to the list
+parseEnv({ A: { type: 'list', item: { type: 'port', separator: ';' } } });
+// @ts-expect-error a misspelt key in an item
+parseEnv({ A: { type: 'list', item: { type: 'enum', values: ['a'], vaules: ['b'] } } });
+// @ts-expect-error a list's item is not a list
+parseEnv({ A: { type: 'list', item: { type: 'list' } } });
+// @ts-expect-error an enum item needs values
+parseEnv({ A: { type: 'list', item: { type: 'enum', values: [] } } });
+// @ts-expect-error a url item needs a scheme if it lists them
+parseEnv({ A: { type: 'list', item: { type: 'url', protocols: [] } } });
+// @ts-expect-error pass a schema itself, not wrapped
+parseEnv({ A: { type: 'list', item: { schema: someItem as StandardSchemaV1 } } });
+// @ts-expect-error not a type
+parseEnv({ A: { type: 'list', item: 'port' } });
+// @ts-expect-error item is a list's key
+parseEnv({ A: { type: 'string', item: { type: 'port' } } });
+
+// onError: 'throw' (the default) or 'exit'; the result's type is the same
+const exiting = parseEnv({ A: { type: 'port' } }, { onError: 'exit' });
+export type OnError = [
+  Expect<Equals<typeof exiting, { readonly A: number }>>,
+  Expect<Equals<ParseEnvOptions['onError'], 'throw' | 'exit' | undefined>>,
+];
+parseEnv({ A: { type: 'port' } }, { onError: 'throw', env: {} });
+// @ts-expect-error only 'throw' or 'exit'
+parseEnv({ A: { type: 'port' } }, { onError: 'log' });
 
 // throwOnNaN still compiles (deprecated, no effect)
 parseEnv({ N: { type: 'number' } }, { throwOnNaN: true });

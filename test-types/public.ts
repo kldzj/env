@@ -1,7 +1,7 @@
 // Compiled by `yarn test:types`, never run. Imports the package by its own name, so it checks the built .d.ts files.
 import * as z from 'zod';
 import { EnvError, parsePublicEnv, type CheckedPublicDefinition, type EnvCheck, type ParsedPublicEnv, type ParsePublicEnvOptions, type PublicEntry, type PublicEnvDefinition, type PublicVarDefinition } from '@kldzj/env/public';
-import { EnvError as ServerEnvError, parseEnv, type EnvCheck as ServerEnvCheck } from '@kldzj/env';
+import { EnvError as ServerEnvError, parseEnv, type EnvCheck as ServerEnvCheck, type EnvDefinition, type VarDefinition } from '@kldzj/env';
 
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Expect<T extends true> = T;
@@ -13,7 +13,6 @@ const tuples = parsePublicEnv({
   MODE: [process.env.NEXT_PUBLIC_MODE, { type: 'enum', values: ['a', 'b'], default: 'a' }],
   OPT: [process.env.NEXT_PUBLIC_OPT, { type: 'integer', optional: true }],
   WHEN: [process.env.NEXT_PUBLIC_WHEN, { parser: (value) => new Date(value) }],
-  PLAIN: { type: 'port' },
 });
 export type Tuples = [
   Expect<Equals<typeof tuples.URL, string>>,
@@ -21,7 +20,6 @@ export type Tuples = [
   Expect<Equals<typeof tuples.MODE, 'a' | 'b'>>,
   Expect<Equals<typeof tuples.OPT, number | undefined>>,
   Expect<Equals<typeof tuples.WHEN, Date>>,
-  Expect<Equals<typeof tuples.PLAIN, number>>,
   Expect<Equals<ParsedPublicEnv<{ A: readonly [string, { type: 'number' }] }>, { readonly A: number }>>,
 ];
 // @ts-expect-error result keys are readonly
@@ -41,9 +39,54 @@ const vite = parsePublicEnv({ VITE_API_URL: { type: 'url' } }, { env: viteEnv })
 export type Vite = Expect<Equals<typeof vite, { readonly VITE_API_URL: string }>>;
 const viteMixed = parsePublicEnv({ VITE_A: z.string(), VITE_B: [viteEnv.VITE_B, { type: 'number' }] }, { env: viteEnv });
 export type ViteMixed = Expect<Equals<typeof viteMixed, { readonly VITE_A: string; readonly VITE_B: number }>>;
+// the README's Vite recipe: one definition, for the page (import.meta.env) and for vite.config.ts (loadEnv)
+const publicDefinition = {
+  VITE_API_URL: z.url(),
+  VITE_DEBUG: { type: 'boolean', default: false },
+} as const satisfies PublicEnvDefinition;
+declare const loaded: Record<string, string>;
+const page = parsePublicEnv(publicDefinition, { env: viteEnv });
+const config = parsePublicEnv(publicDefinition, { env: loaded });
+export type ViteRecipe = [
+  Expect<Equals<typeof page, typeof config>>,
+  Expect<Equals<typeof page, { readonly VITE_API_URL: string; readonly VITE_DEBUG: boolean }>>,
+];
+// a list with an item, plain and in a tuple
+const viteLists = parsePublicEnv(
+  {
+    VITE_PORTS: { type: 'list', item: { type: 'port' } },
+    VITE_HOSTS: [viteEnv.VITE_HOSTS, { type: 'list', item: z.url(), default: ['https://example.com'] }],
+  },
+  { env: viteEnv },
+);
+export type ViteLists = Expect<Equals<typeof viteLists, { readonly VITE_PORTS: number[]; readonly VITE_HOSTS: string[] }>>;
+// @ts-expect-error an item is never secret either
+parsePublicEnv({ VITE_PORTS: { type: 'list', item: { type: 'port', secret: true } } }, { env: viteEnv });
 export const options: ParsePublicEnvOptions = { env: { A: 'a', B: undefined, C: 1 } };
+// @ts-expect-error no onError: browser code cannot exit
+parsePublicEnv({ A: { type: 'string' } }, { env: {}, onError: 'exit' });
 // @ts-expect-error no skip: public values are built into the code, so they exist at build time
 parsePublicEnv({ A: [process.env.NEXT_PUBLIC_A, { type: 'string' }] }, { skip: true });
+
+// the definition's type given explicitly: with plain definitions, options.env's type too; with tuples, alone
+const explicitDefinition = { VITE_A: { type: 'string' }, VITE_B: { type: 'port', default: 80 } } as const;
+const explicitEnv = parsePublicEnv<typeof explicitDefinition, typeof viteEnv>(explicitDefinition, { env: viteEnv });
+// @ts-expect-error with only the definition's type, options.env's type is undefined, its default
+parsePublicEnv<typeof explicitDefinition>(explicitDefinition, { env: viteEnv });
+const explicitTuples = { NEXT_PUBLIC_A: [process.env.NEXT_PUBLIC_A, { type: 'string' }] } as const;
+const explicitNoEnv = parsePublicEnv<typeof explicitTuples>(explicitTuples);
+const explicitChecks = parsePublicEnv<typeof explicitTuples>(explicitTuples, {
+  checks: [(env) => env.NEXT_PUBLIC_A === 'x' && { name: 'NEXT_PUBLIC_A', message: 'is x' }],
+});
+export type Explicit = [
+  Expect<Equals<typeof explicitEnv, { readonly VITE_A: string; readonly VITE_B: number }>>,
+  Expect<Equals<typeof explicitNoEnv, { readonly NEXT_PUBLIC_A: string }>>,
+  Expect<Equals<typeof explicitChecks, { readonly NEXT_PUBLIC_A: string }>>,
+];
+// @ts-expect-error a plain definition without options.env, with its type given explicitly
+parsePublicEnv<typeof explicitDefinition>(explicitDefinition);
+// @ts-expect-error nor with options that have no env
+parsePublicEnv<typeof explicitDefinition>(explicitDefinition, { checks: [] });
 
 // secret is not allowed anywhere
 // @ts-expect-error a public variable is not secret
@@ -55,6 +98,13 @@ parsePublicEnv({ A: ['a', { schema: z.string(), secret: true }] });
 // @ts-expect-error nor with a parser
 parsePublicEnv({ A: { parser: (value) => value, secret: true } }, { env: {} });
 export const notSecret: PublicVarDefinition = { type: 'string', secret: undefined };
+// a PublicVarDefinition is a parseEnv definition too, as in rc.1: its secret is never, not a message
+const publicPort: PublicVarDefinition = { type: 'port', default: 80 };
+export const serverFromPublic = parseEnv({ A: publicPort }, { env: {} });
+export const publicAsVar: VarDefinition = publicPort;
+export const publicAsEnv: EnvDefinition = { A: publicPort, B: notSecret };
+// @ts-expect-error and no secret compiles in one, not even the checked path's message
+export const sentence: PublicVarDefinition = { type: 'string', secret: 'secret is not an option of a public variable: its value is built into the browser code' };
 
 // an enum's default must be one of its values, in a plain definition and in a tuple
 const level = parsePublicEnv({ LEVEL: { type: 'enum', values: ['debug', 'info'], default: 'info' } }, { env: {} });
@@ -150,6 +200,23 @@ export const unknownKeyWhen = unknownKeyMixed.WHEN;
 const bare = parsePublicEnv({ A: [process.env.A, z.string()], B: z.url().optional() }, { env: {} });
 export type Bare = Expect<Equals<typeof bare, { readonly A: string; readonly B: string | undefined }>>;
 
+// without options.env, every entry needs its value: a plain definition is read from options.env, by name
+// @ts-expect-error pass its value: [process.env.NEXT_PUBLIC_A, …]
+parsePublicEnv({ NEXT_PUBLIC_A: { type: 'string' } });
+// @ts-expect-error also a bare schema
+parsePublicEnv({ NEXT_PUBLIC_A: z.string() });
+parsePublicEnv({
+  NEXT_PUBLIC_A: [process.env.NEXT_PUBLIC_A, { type: 'string' }],
+  // @ts-expect-error also next to tuples, and with options that have no env
+  NEXT_PUBLIC_B: { type: 'string' },
+}, { checks: [] });
+// an env that may be undefined is taken as given (the runtime reports a plain definition if it is)
+declare const maybeEnv: Record<string, string> | undefined;
+const fromMaybe = parsePublicEnv({ VITE_A: { type: 'string' } }, { env: maybeEnv });
+export type FromMaybe = Expect<Equals<typeof fromMaybe, { readonly VITE_A: string }>>;
+// process.env works as options.env too
+const fromProcess = parsePublicEnv({ PUBLIC_A: { type: 'port' } }, { env: process.env });
+export type FromProcess = Expect<Equals<typeof fromProcess, { readonly PUBLIC_A: number }>>;
 // @ts-expect-error not a definition
 parsePublicEnv({ A: 'number' });
 // @ts-expect-error a tuple has exactly two elements

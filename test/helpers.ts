@@ -21,6 +21,41 @@ export function assertHidden(err: EnvError, value: string): void {
   }
 }
 
+/** A stack's or util.inspect's text without its `at …` frames: they name the test's own files, not the error's text. */
+function withoutFrames(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\s+at /.test(line))
+    .join('\n');
+}
+
+/**
+ * Asserts that neither `value` nor any `size`-character piece of it appears, in any case, as given or JSON-escaped,
+ * anywhere a thrown EnvError can show it: its message, stack, issues, cause, or what util.inspect would print (stack
+ * frames left out). A value shorter than `size` is searched as a whole.
+ */
+export function assertNoPiece(err: EnvError, value: string, size = 6): void {
+  const places: Record<string, string> = {
+    message: err.message,
+    stack: withoutFrames(String(err.stack)),
+    issues: JSON.stringify(err.issues),
+    cause: String(err.cause),
+    inspect: withoutFrames(inspect(err, { depth: Infinity, showHidden: true })),
+  };
+  for (const form of new Set([value, JSON.stringify(value).slice(1, -1)])) {
+    const lower = form.toLowerCase();
+    const pieces = new Set<string>();
+    if (lower.length <= size) pieces.add(lower);
+    for (let i = 0; i + size <= lower.length; i++) pieces.add(lower.slice(i, i + size));
+    for (const [place, text] of Object.entries(places)) {
+      const shown = text.toLowerCase();
+      for (const piece of pieces) {
+        assert.ok(!shown.includes(piece), `${JSON.stringify(piece)} of ${JSON.stringify(value)} appears in the error's ${place}: ${text}`);
+      }
+    }
+  }
+}
+
 /** Calls `fn`, which must throw an EnvError, and returns that error. */
 export function envError(fn: () => unknown): EnvError {
   try {

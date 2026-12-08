@@ -1,5 +1,5 @@
-import { builtinCheck, type BuiltinTypeName, type Check } from './builtins';
-import { EnvError, formatValue, MIN_MASKED_ALONE, redactSecrets, redactValue, type EnvIssue } from './errors';
+import { builtinCheck, builtinReason, splitList, type BuiltinDefinition, type Check, type Verdict } from './builtins';
+import { EnvError, formatValue, maskedReason, MIN_MASKED_ALONE, redactSecrets, redactValue, type EnvIssue } from './errors';
 import { isStandardSchema, type StandardSchemaV1 } from './standard-schema';
 
 type Result = { ok: true; value: unknown } | { ok: false; message: string };
@@ -14,7 +14,9 @@ export interface ResolvedVar {
 
 const MISSING = 'is missing';
 const HIDDEN = 'is invalid (value hidden)';
-const ASYNC_SCHEMA = 'uses an async schema; only synchronous schemas are supported';
+const NOT_A_STRING = 'is not a string';
+const ASYNC_SCHEMA =
+  'has a schema that returned a promise (an async schema, or a function in it that threw); only synchronous schemas are supported';
 
 /**
  * Keys that do nothing next to `schema` (the schema decides the default and whether the variable is optional), with
@@ -31,8 +33,11 @@ function kindOf(value: unknown): string {
   return value === null ? 'null' : value === undefined ? 'undefined' : `a ${typeof value}`;
 }
 
-/** The text of whatever a parser threw, or a plain fallback. Reading a hostile error must not throw out of parseEnv. */
-function thrownMessage(err: unknown): string {
+/**
+ * The text of whatever a parser threw (or of a schema's issue), or `undefined` when it has none. Reading a hostile error
+ * must not throw out of parseEnv.
+ */
+function thrownMessage(err: unknown): string | undefined {
   try {
     if (typeof err === 'string' && err !== '') return err;
     const message: unknown = (err as { message?: unknown } | null | undefined)?.message;
@@ -40,7 +45,18 @@ function thrownMessage(err: unknown): string {
   } catch {
     // a throwing `message` getter: fall through
   }
-  return 'is invalid';
+  return undefined;
+}
+
+/**
+ * The issue for a present value that a schema or parser rejected, saying `said` (`undefined`: nothing). Without
+ * `secret`, the value quoted, then what was said with the value's credentials masked. For a secret, `is invalid: `
+ * and what was said, masked (`maskedReason`), or `is invalid (value hidden)` when that cannot be shown.
+ */
+function rejection(said: string | undefined, raw: string, secret: boolean): string {
+  if (!secret) return `${formatValue(raw)}: ${said === undefined ? 'is invalid' : redactValue(said, raw)}`;
+  const masked = said === undefined ? undefined : maskedReason(said, raw);
+  return masked === undefined ? HIDDEN : `is invalid: ${masked}`;
 }
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {
@@ -51,48 +67,152 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
   );
 }
 
-/** `a.b` for an issue path whose segments are keys or `{ key }` objects. */
+/** A key that can follow a dot in a path: a JavaScript name. */
+const PATH_NAME = /^[A-Za-z_$][\w$]*$/;
+
+/**
+ * An issue path whose segments are keys or `{ key }` objects, as JavaScript would write it: a number in brackets, a
+ * name dotted (`a[0].b`), and any other key quoted in brackets (`["my key"]`), so that a dot or a space in a key cannot
+ * mislead.
+ */
 function formatPath(path: ReadonlyArray<PropertyKey | StandardSchemaV1.PathSegment>): string {
-  return path
-    .map((segment) =>
-      String(typeof segment === 'object' && segment !== null ? (segment as StandardSchemaV1.PathSegment).key : segment),
-    )
-    .join('.');
+  let text = '';
+  for (const segment of path) {
+    const key: unknown = typeof segment === 'object' && segment !== null ? segment.key : segment;
+    if (typeof key === 'number') text += `[${key}]`;
+    else if (typeof key === 'string' && PATH_NAME.test(key)) text += text === '' ? key : `.${key}`;
+    else if (typeof key === 'string') text += `[${JSON.stringify(key)}]`;
+    else text += `[${String(key)}]`;
+  }
+  return text;
 }
 
 /**
- * Checks a raw value with a Standard Schema. Unlike the built-in types it also runs on an unset value (as
- * `undefined`), so the schema's own optional/default decides. Never throws.
+ * What a schema says about `input`: its output; or its first issue's message (`said`, `undefined` when it has none,
+ * or what a throwing `validate` threw) and the issue's path as ` (at …)`; or that it is async. Never throws.
  */
-function schemaCheck(schema: StandardSchemaV1, raw: unknown): Result {
-  if (raw !== undefined && raw !== '' && typeof raw !== 'string') return { ok: false, message: 'is not a string' };
-  const input = raw === '' ? undefined : raw;
+type SchemaVerdict = { ok: true; value: unknown } | { ok: false; said: string | undefined; at: string } | { ok: false; async: true };
+
+function validate(schema: StandardSchemaV1, input: unknown): SchemaVerdict {
   try {
     const result: unknown = schema['~standard'].validate(input);
     if (isThenable(result)) {
       // we never await it, so its rejection must not reach process 'unhandledRejection'
       Promise.resolve(result).catch(() => undefined);
-      return { ok: false, message: ASYNC_SCHEMA };
+      return { ok: false, async: true };
     }
     const outcome = result as { issues?: StandardSchemaV1.FailureResult['issues']; value?: unknown };
     const issues = outcome.issues;
     if (!issues) return { ok: true, value: outcome.value };
-    if (input === undefined) return { ok: false, message: MISSING };
     const issue = issues[0];
-    let message = thrownMessage(issue);
     const path = issue?.path;
-    if (path !== undefined && path.length > 0) message += ` (at ${formatPath(path)})`;
-    return { ok: false, message: `${formatValue(input as string)}: ${redactValue(message, input as string)}` };
+    return { ok: false, said: thrownMessage(issue), at: path !== undefined && path.length > 0 ? ` (at ${formatPath(path)})` : '' };
   } catch (err) {
-    if (input === undefined) return { ok: false, message: MISSING };
-    return { ok: false, message: `${formatValue(input as string)}: ${redactValue(thrownMessage(err), input as string)}` };
+    return { ok: false, said: thrownMessage(err), at: '' };
   }
+}
+
+/**
+ * What a schema's failure says, path included, for `rejection`. Without a message, a secret's says nothing (a path
+ * alone would read as the reason), and another's says `is invalid`.
+ */
+function schemaSaid(verdict: { said: string | undefined; at: string }, secret: boolean): string | undefined {
+  return verdict.said === undefined && secret ? undefined : `${verdict.said ?? 'is invalid'}${verdict.at}`;
+}
+
+/**
+ * Checks a raw value with a Standard Schema. Unlike the built-in types it also runs on an unset value (as
+ * `undefined`), so the schema's own optional/default decides. Never throws; a secret's issue is made safe
+ * (`rejection`).
+ */
+function schemaCheck(schema: StandardSchemaV1, raw: unknown, secret: boolean): Result {
+  if (raw !== undefined && raw !== '' && typeof raw !== 'string') return { ok: false, message: NOT_A_STRING };
+  const input = raw === '' ? undefined : raw;
+  const verdict = validate(schema, input);
+  if (verdict.ok) return verdict;
+  if ('async' in verdict) return { ok: false, message: ASYNC_SCHEMA };
+  if (input === undefined) return { ok: false, message: MISSING };
+  return { ok: false, message: rejection(schemaSaid(verdict, secret), input as string, secret) };
+}
+
+const NOT_AN_ITEM = "has an item that is not a Standard Schema or a built-in type such as { type: 'integer' }";
+
+/** Keys that a list's item does not take, with the issue each raises, in the order they are checked. */
+const NOT_IN_ITEM: ReadonlyArray<readonly [key: string, issue: string]> = [
+  ['schema', 'has an item with a schema: pass the schema itself, as item: schema'],
+  ['parser', 'has an item with a parser: an item is a Standard Schema or a built-in type'],
+  ['default', 'has an item with a default: give the default to the list'],
+  ['optional', 'has an item with optional: an empty item is dropped, and the list can be optional'],
+  ['secret', 'has an item with secret: mark the list secret'],
+  ['separator', 'has an item with a separator: give the separator to the list'],
+];
+
+/** The check for one item of a list: `item` is a Standard Schema or a built-in type. Throws `TypeError` (the issue text). */
+function itemCheck(item: unknown): (text: string) => SchemaVerdict | Verdict {
+  if (isStandardSchema(item)) return (text) => validate(item, text);
+  if (item === null || typeof item !== 'object') throw new TypeError(NOT_AN_ITEM);
+  // undefined counts as absent, as for a schema's keys
+  for (const [key, issue] of NOT_IN_ITEM) if ((item as Record<string, unknown>)[key] !== undefined) throw new TypeError(issue);
+  if (!('type' in item)) throw new TypeError(NOT_AN_ITEM);
+  const { type } = item as { type: unknown };
+  if (type === 'list' || type === 'array') throw new TypeError(`has an item of type ${type}: a list's item cannot be a list`);
+  try {
+    return builtinReason(item as BuiltinDefinition);
+  } catch (err) {
+    if (err instanceof TypeError) throw new TypeError(`has an item that is not valid: ${err.message}`);
+    throw err;
+  }
+}
+
+/** How many bad items a list's issue names; the rest are counted. */
+const ITEMS_SHOWN = 3;
+
+/**
+ * What is wrong with one item of a list, after `item N `: the item quoted and why, as for a variable. For a secret,
+ * without the item: a built-in type's reason, or `is invalid: ` and the schema's message made safe (the item masked
+ * whole, as the value is).
+ */
+function itemProblem(verdict: { ok: false; reason: string; quote: boolean } | { ok: false; said: string | undefined; at: string }, item: string, raw: string, secret: boolean): string {
+  if ('reason' in verdict) return secret || !verdict.quote ? verdict.reason : `${formatValue(item)} ${verdict.reason}`;
+  const said = schemaSaid(verdict, secret);
+  if (!secret) return `${formatValue(item)}: ${redactValue(said!, item)}`;
+  const masked = said === undefined ? undefined : maskedReason(said, raw, [item]);
+  return masked === undefined ? HIDDEN : `is invalid: ${masked}`;
+}
+
+/**
+ * The check for a list with an `item`: split as a list is, then each item checked. One issue names the bad items by
+ * number (from 1), up to 3, then how many more: `"80,x": item 2 "x" is not a port (1–65535)`; for a secret, without
+ * the value or the items.
+ */
+function listCheck(def: { separator?: string; item?: unknown }, secret: boolean): Check {
+  const check = itemCheck(def.item);
+  const separator = def.separator;
+  return (raw) => {
+    const values: unknown[] = [];
+    const shown: string[] = [];
+    let bad = 0;
+    for (const [index, item] of splitList(raw, separator).entries()) {
+      const verdict = check(item);
+      if (verdict.ok) {
+        values.push(verdict.value);
+        continue;
+      }
+      if ('async' in verdict) return { ok: false, message: ASYNC_SCHEMA };
+      bad += 1;
+      if (shown.length < ITEMS_SHOWN) shown.push(`item ${index + 1} ${itemProblem(verdict, item, raw, secret)}`);
+    }
+    if (bad === 0) return { ok: true, value: values };
+    if (bad > shown.length) shown.push(`and ${bad - shown.length} more`);
+    const problems = shown.join('; ');
+    return { ok: false, message: secret ? problems : `${formatValue(raw)}: ${problems}` };
+  };
 }
 
 /**
  * Builds the check for a present, non-empty string value. Throws `TypeError` (the issue text) for a bad definition.
  */
-function presentCheck(def: object): Check {
+function presentCheck(def: object, secret: boolean): Check {
   if ('parser' in def) {
     const { parser } = def as { parser: unknown };
     if (typeof parser !== 'function') throw new TypeError('has a parser that is not a function');
@@ -100,12 +220,14 @@ function presentCheck(def: object): Check {
       try {
         return { ok: true, value: (parser as (value: string, definition: object) => unknown)(raw, def) };
       } catch (err) {
-        return { ok: false, message: `${formatValue(raw)}: ${redactValue(thrownMessage(err), raw)}` };
+        return { ok: false, message: rejection(thrownMessage(err), raw, secret) };
       }
     };
   }
   if ('type' in def) {
-    return builtinCheck(def as { type: BuiltinTypeName; values?: readonly string[]; separator?: string });
+    const list = def as { type: unknown; separator?: string; item?: unknown };
+    if ((list.type === 'list' || list.type === 'array') && list.item !== undefined) return listCheck(list, secret);
+    return builtinCheck(def as BuiltinDefinition, secret);
   }
   throw new TypeError('needs a type, a parser or a schema');
 }
@@ -126,9 +248,9 @@ export function resolveVar(name: string, def: unknown): ResolvedVar {
     for (const [key, issue] of NOT_WITH_SCHEMA) if (fields[key] !== undefined) throw new TypeError(issue);
     return schemaVar(name, fields.schema, Boolean(fields.secret));
   }
-  const present = presentCheck(def);
   const fields = def as { default?: unknown; optional?: unknown; secret?: unknown };
   const secret = Boolean(fields.secret);
+  const present = presentCheck(def, secret);
   const hasDefault = 'default' in def;
   const fallback = fields.default;
   const optional = Boolean(fields.optional);
@@ -139,26 +261,36 @@ export function resolveVar(name: string, def: unknown): ResolvedVar {
       if (optional) return { ok: true, value: undefined };
       return { ok: false, message: MISSING };
     }
-    if (typeof raw !== 'string') return { ok: false, message: 'is not a string' };
+    if (typeof raw !== 'string') return { ok: false, message: NOT_A_STRING };
     return present(raw);
   };
 
-  return withSecret(name, secret, unchecked);
+  return guarded(name, secret, unchecked);
 }
 
 function schemaVar(name: string, schema: StandardSchemaV1, secret: boolean): ResolvedVar {
-  return withSecret(name, secret, (raw) => schemaCheck(schema, raw));
+  return guarded(name, secret, (raw) => schemaCheck(schema, raw, secret));
 }
 
-function withSecret(name: string, secret: boolean, unchecked: (raw: unknown) => Result): ResolvedVar {
+/** The issues that are the same whatever the value: nothing in them can come from it. */
+const FIXED = new Set([MISSING, NOT_A_STRING, ASYNC_SCHEMA, HIDDEN]);
+
+/**
+ * The variable whose check is `check`. A secret's issue is built without its value (the built-in types give only the
+ * reason, and a schema's or parser's message is masked): this is the last guard on that. Any other issue of a secret
+ * that still contains the value, trimmed, in any case (a reason that happens to contain a short value, such as `p` in
+ * `is not a port`), reads `is invalid (value hidden)`.
+ */
+function guarded(name: string, secret: boolean, check: (raw: unknown) => Result): ResolvedVar {
   return {
     name,
     secret,
     check(raw) {
-      const result = unchecked(raw);
-      // The one place secrets are hidden: whatever the check, parser or schema said, a secret's failure is one of two texts
-      // (the async-schema issue says nothing about the value, so it stays readable).
-      if (!result.ok && secret && result.message !== MISSING && result.message !== ASYNC_SCHEMA) return { ok: false, message: HIDDEN };
+      const result = check(raw);
+      if (!result.ok && secret && !FIXED.has(result.message) && typeof raw === 'string') {
+        const value = raw.trim().toLowerCase();
+        if (value !== '' && result.message.toLowerCase().includes(value)) return { ok: false, message: HIDDEN };
+      }
       return result;
     },
   };

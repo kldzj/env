@@ -3,6 +3,7 @@ import { checkList, resolveAll, resolveVar, runVars, type ResolvedVar } from './
 import { hasWindow } from './runtime';
 import type {
   BuiltinVar,
+  CheckedSchema,
   EnvCheck,
   IssueName,
   NoInference,
@@ -15,8 +16,20 @@ import type {
 } from './types';
 import type { StandardSchemaV1 } from './standard-schema';
 
-/** A variable definition without `secret`: a public variable ends up in the browser bundle, so it is never secret. */
+/**
+ * A variable definition without `secret`: a public variable ends up in the browser bundle, so it is never secret.
+ * `never`, so that a `PublicVarDefinition` is also a `VarDefinition` that `parseEnv` takes.
+ */
 type WithoutSecret<T> = T extends unknown ? Omit<T, 'secret'> & { secret?: never } : never;
+
+/**
+ * `WithoutSecret` as `parsePublicEnv` checks a definition: any `secret` given is a type error that says why it is not
+ * an option. Only in the checked path: in an exported type, the message would be a value of `secret` that compiles.
+ */
+type CheckedWithoutSecret<T> = T extends unknown ? Omit<T, 'secret'> & { secret?: PublicSecret } : never;
+
+/** The type of a public variable's `secret` in the checked path, the message a value given gets. */
+type PublicSecret = 'secret is not an option of a public variable: its value is built into the browser code';
 
 /** What `parseEnv` accepts for one variable, except `secret`. */
 export type PublicVarDefinition = StandardSchemaV1 | WithoutSecret<BuiltinVar | SchemaVar | ParserVar>;
@@ -33,36 +46,68 @@ export type PublicEnvDefinition = { readonly [name: string]: PublicEntry };
 /** The definition inside a tuple, or the entry itself. */
 type DefinitionOf<E> = E extends readonly [unknown, infer V] ? V : E;
 
+/** Where plain definitions read their values: `options.env`. */
+type PublicSource = { readonly [name: string]: unknown };
+
 /**
  * `PublicEnvDefinition`, plus what `parseEnv` checks beyond the definition's own types (see `CheckedDefinition`): a
  * key that the variable's kind does not have, and an enum's `default` that is not one of its `values`, in a tuple and
- * in a plain definition. `parsePublicEnv` constrains its definition with it (`D extends CheckedPublicDefinition<D>`).
+ * in a plain definition. `parsePublicEnv` constrains its definition with it (`D extends CheckedPublicDefinition<D, S>`).
+ * `S` is the type of `options.env`: when it is `undefined` (no env passed, or type arguments that give only `D`),
+ * a plain definition has nothing to be read from, and is an error that says to pass its value,
+ * `[process.env.NAME, …]`, or `options.env`.
  */
 // `D[K] extends infer E` and `unknown extends D`: see CheckedDefinition
-export type CheckedPublicDefinition<D> = unknown extends D
+export type CheckedPublicDefinition<D, S = PublicSource> = unknown extends D
   ? { readonly [name: string]: PublicEntryShape }
   : {
-      readonly [K in keyof D]: D[K] extends infer E ? CheckedPublicEntry<E> : never;
+      readonly [K in keyof D]: D[K] extends infer E ? CheckedPublicEntry<E, NeedsValue<S, K, E>> : never;
     };
 
+/**
+ * The name `K` when its entry `E` must be a `[value, definition]` tuple: `options.env` is not passed (`S` is
+ * `undefined`). `never` (a plain definition is fine) otherwise, and for a widened definition (`PublicEnvDefinition`,
+ * whose names are any string) or entry (`PublicEntry`, which may be either): their values are not known here.
+ */
+type NeedsValue<S, K, E> = [S] extends [undefined]
+  ? string extends K
+    ? never
+    : [PublicEntry] extends [E]
+      ? never
+      : K
+  : never;
+
 // distributive, so a widened entry (tuple | definition) keeps both members
-type CheckedPublicEntry<E> = E extends readonly [unknown, infer V]
+type CheckedPublicEntry<E, Name> = E extends readonly [unknown, infer V]
   ? readonly [unknown, CheckedPublicVar<V>]
   : E extends readonly unknown[]
     ? readonly [value: unknown, definition: PublicVarDefinition] // of another length: the error counts the elements
-    : CheckedPublicVar<E>;
+    : [Name] extends [never]
+      ? CheckedPublicVar<E>
+      : `pass its value: [process.env.${Name & (string | number)}, …], or pass options.env (with explicit type arguments, also its type)`;
 
-/** `CheckedVar` for a public variable: the same interfaces, without `secret`. */
+/**
+ * `CheckedVar` for a public variable: the same interfaces, without `secret`. The message for a `secret` given goes
+ * only where a definition object is checked by its keys: anything else (and `unknown`, which TypeScript puts in for
+ * `V` when it relates this constraint to `PublicEnvDefinition`) is compared with `PublicVarDefinition`'s own members.
+ */
 type CheckedPublicVar<V> = V extends unknown
   ? RouteVar<V> extends StandardSchemaV1
-    ? StandardSchemaV1
+    ? CheckedSchema<V>
     : V extends object
-      ? NoUnknownKeys<V, PublicVar<RouteVar<V>>>
+      ? NoUnknownKeys<V, PublicVar<RouteVar<V>, 'checked'>>
       : PublicVar<RouteVar<V>>
   : never;
 
-/** A variable's interface as a public variable: a Standard Schema as it is, any other without `secret`. */
-type PublicVar<R> = R extends StandardSchemaV1 ? R : WithoutSecret<R>;
+/**
+ * A variable's interface as a public variable: a Standard Schema as it is, any other without `secret` (as `never`, or
+ * with `'checked'` as the message a value given gets).
+ */
+type PublicVar<R, Mode = 'plain'> = R extends StandardSchemaV1
+  ? R
+  : Mode extends 'checked'
+    ? CheckedWithoutSecret<R>
+    : WithoutSecret<R>;
 
 /** `PublicEntry`, with `SchemaVarShape` for `SchemaVar` (see `CheckedDefinition`). */
 type PublicEntryShape = readonly [value: unknown, definition: PublicVarDefinitionShape] | PublicVarDefinitionShape;
@@ -111,12 +156,17 @@ function serverValue(name: string): string | undefined {
  * bundler can only inline a literal `process.env.NAME`) or a plain definition read from `options.env`. Same checks
  * (`options.checks` included), errors and frozen result as `parseEnv`; it has no browser guard. On the server, outside
  * production, a tuple whose value differs from `process.env[name]`, or is unset while `process.env[name]` is set, is
- * reported: it is a copy-paste slip such as `[process.env.OTHER, …]`.
+ * reported: it is a copy-paste slip such as `[process.env.OTHER, …]`. To give the definition's type explicitly with
+ * plain definitions, give the type of `options.env` too: `parsePublicEnv<typeof definition, typeof env>(definition,
+ * { env })`.
  */
-export function parsePublicEnv<const D extends CheckedPublicDefinition<D>>(
-  definition: D,
-  options?: ParsePublicEnvOptions<D>,
-): ParsedPublicEnv<D> {
+// S, the type of options.env, is inferred from the call (`undefined` when there is none), so that a plain definition
+// without it is a type error. One signature, not an overload for a call that gives only D: TypeScript 5 reports any
+// mistake in a call to overloads as "No overload matches this call", at the call, with every signature written out.
+export function parsePublicEnv<
+  const D extends CheckedPublicDefinition<D, S>,
+  S extends PublicSource | undefined = undefined,
+>(definition: D, options?: ParsePublicEnvOptions<D> & { env?: S }): ParsedPublicEnv<D> {
   const source = options?.env ?? undefined;
   const given = new Map<string, { raw: unknown; tuple: boolean }>();
   const resolve = (name: string, entry: unknown): ResolvedVar => {
@@ -127,7 +177,7 @@ export function parsePublicEnv<const D extends CheckedPublicDefinition<D>>(
       if (entry.length !== 2) throw new TypeError('must be [value, definition]');
       [raw, def] = entry as [unknown, unknown];
     } else if (source === undefined) {
-      throw new TypeError(`pass its value: [process.env.${name}, …]`);
+      throw new TypeError(`pass its value: [process.env.${name}, …], or pass options.env`);
     } else {
       // own keys only: a plain object source must not yield toString, constructor or __proto__ from its prototype
       raw = Object.hasOwn(source, name) ? source[name] : undefined;

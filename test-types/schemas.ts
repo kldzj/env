@@ -65,3 +65,26 @@ export const typeAndSchemaSatisfies = {
   // @ts-expect-error with `satisfies` too
   P: { type: 'number', schema: z.string() },
 } as const satisfies EnvDefinition;
+
+// a list's item can be any Standard Schema: the result is a list of its outputs
+const schemaLists = parseEnv(
+  {
+    ZOD: { type: 'list', item: z.email() },
+    ZOD_NUMBERS: { type: 'list', item: z.coerce.number().int() },
+    ZOD3: { type: 'list', item: z3.string().url() },
+    VALIBOT: { type: 'list', item: v.pipe(v.string(), v.transform((s) => s.length)) },
+    ARKTYPE: { type: 'list', item: type("'eu' | 'us'"), default: ['eu'] },
+  },
+  { env: {} },
+);
+export type SchemaLists = [
+  Expect<Equals<typeof schemaLists.ZOD, string[]>>,
+  Expect<Equals<typeof schemaLists.ZOD_NUMBERS, number[]>>,
+  Expect<Equals<typeof schemaLists.ZOD3, string[]>>,
+  Expect<Equals<typeof schemaLists.VALIBOT, number[]>>,
+  Expect<Equals<typeof schemaLists.ARKTYPE, ('eu' | 'us')[]>>,
+];
+// @ts-expect-error the default is a list of the schema's outputs
+parseEnv({ A: { type: 'list', item: z.coerce.number(), default: ['1'] } }, { env: {} });
+// @ts-expect-error a schema library's function not called
+parseEnv({ A: { type: 'list', item: z.email } }, { env: {} });

@@ -8,7 +8,7 @@ import { envError, inBrowser, runNode } from './helpers';
 
 /** The issue text of every read under `skip`, pinned: what follows the variable's name. */
 const SKIPPED =
-  'was read, but environment checking was skipped (parseEnv() ran with skip: true). Set it for this build and turn skip off, or read it only at request time.';
+  'was read, but environment checking was skipped (parseEnv() ran with skip: true). Run with the variables and without skip, or read it later, inside a request handler or function.';
 
 const definition = {
   DATABASE_URL: { type: 'url', secret: true },
@@ -73,7 +73,7 @@ test('reading a skipped value throws an EnvError naming the variable', () => {
   const err = envError(() => env.DATABASE_URL);
   assert.equal(
     err.message,
-    'DATABASE_URL was read, but environment checking was skipped (parseEnv() ran with skip: true). Set it for this build and turn skip off, or read it only at request time.',
+    'DATABASE_URL was read, but environment checking was skipped (parseEnv() ran with skip: true). Run with the variables and without skip, or read it later, inside a request handler or function.',
   );
   assert.deepEqual(err.issues, [{ name: 'DATABASE_URL', message: SKIPPED }]);
   assert.equal(err.name, 'EnvError');

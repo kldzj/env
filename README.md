@@ -9,8 +9,9 @@ frozen object whose types follow from that description, or throws one error that
   depends on none of them.
 - **Short built-in types.** Numbers, ports, URLs, booleans, enums, lists and JSON need no schema library at all.
 - **Every problem at once, secrets kept out of errors.** A missing variable, a bad port, an invalid URL and a broken
-  rule across variables ("production needs `SITE_URL`") are reported together. The error never quotes a variable
-  marked `secret`, and masks its value where a rule's own message repeats it ([what is masked](#secrets)).
+  rule across variables ("production needs `SITE_URL`") are reported together. For a variable marked `secret`, the
+  error says what is wrong without quoting the value, and masks it where a schema's, parser's or rule's own message
+  repeats it ([what is masked](#secrets)).
 - **Public variables written once.** For browser code in Next.js, each variable is one line,
   `[process.env.NEXT_PUBLIC_X, definition]`, and outside production a check catches a line that reads the wrong
   variable. In Vite, pass `import.meta.env` as a whole.
@@ -33,8 +34,13 @@ validator ([requirements](#requirements))
 
 ## Install
 
+2.0.0 is a release candidate, published under the `next` tag (stable 2.0.0 will drop the `@next`):
+
 ```sh
-npm install @kldzj/env
+npm install @kldzj/env@next
+pnpm add @kldzj/env@next
+yarn add @kldzj/env@next
+bun add @kldzj/env@next
 ```
 
 Schema libraries are optional: install zod, valibot or arktype yourself if you use them.
@@ -60,7 +66,13 @@ export const env = parseEnv({
 
 Import `env` wherever you need a variable. The variables are read once, when `env.ts` is first imported. If any of
 them is missing or invalid, that import throws one `EnvError` listing every problem
-([what it looks like](#errors-and-secrets)), so a misconfigured app stops at startup.
+([what it looks like](#errors-and-secrets)), so a misconfigured Node.js server stops at startup;
+[`onError: 'exit'`](#handling-the-error) prints just the list.
+
+In Next.js, a module is first imported by the first request that needs it, so make the server import `env.ts` when it
+starts: [Next.js: stop at startup](#nextjs-stop-at-startup). If `next build` fails with
+`Failed to collect configuration` and an `EnvError`, see
+[building without the variables](#building-without-the-variables-next-build).
 
 The examples are TypeScript, written as ES modules. For JavaScript, drop the type annotations; for CommonJS, use
 `require()`.
@@ -74,10 +86,10 @@ The examples are TypeScript, written as ES modules. For JavaScript, drop the typ
 | `integer` | a whole number such as `42` or `-7`, within the safe-integer range | `number` |
 | `boolean` | `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, in any case | `boolean` |
 | `port` | a whole number from 1 to 65535 | `number` |
-| `url` | a URL with a scheme, such as `https://example.com` or `postgres://db/app`; not `localhost:3000` | `string`, not normalised |
+| `url` | a URL of the form `scheme://…`, such as `https://example.com` or `postgres://db/app`; http and https need a host. Not `localhost:3000`. `protocols` limits the schemes ([below](#urls)) | `string`, as given |
 | `enum` | one of `values`, matched exactly (case-sensitive); `values: []` is a type error | the union of `values` |
-| `list` | a comma-separated list; items are trimmed and empty items dropped. `separator` changes the comma | `string[]` |
-| `array` | v1's name for `list` | `string[]` |
+| `list` | a comma-separated list; items are trimmed and empty items dropped. `separator` changes the comma, and `item` checks each item ([below](#lists)) | `string[]`, or a list of the item's type |
+| `array` | v1's name for `list` | as `list` |
 | `json` | anything `JSON.parse` accepts | `unknown` |
 
 Every built-in type also takes:
@@ -87,9 +99,54 @@ Every built-in type also takes:
   default must be a number, and an `enum`'s default one of its `values`.
 - `optional: true`: without a `default`, an unset or empty variable becomes `undefined`, and the type is
   `T | undefined`.
-- `secret: true`: a problem never shows the value ([secrets](#secrets)).
+- `secret: true`: a problem says what is wrong without showing the value, such as `is not a port (1–65535)`
+  ([secrets](#secrets)).
 
-Any other key is a type error at that key, such as a misspelt `secrte: true`, or a `separator` on a `string`.
+Any other key is a type error at that key that names it, such as a misspelt `secrte: true`
+(`Type 'true' is not assignable to type '"secrte is not an option of this variable"'`), or a `separator` on a
+`string`. The other variables keep their types meanwhile, unless the definition has a parser whose parameter is not
+typed: then each value of the result reads as `unknown` until the mistake is fixed.
+
+### URLs
+
+`url` accepts any scheme, as `z.url()` and the other libraries' URL checks do. It needs the form `scheme://…`, so
+`javascript:alert(1)` fails, but `ftp://example.com` passes. To allow only some schemes, list them, without the
+colon:
+
+```ts
+import { parseEnv } from '@kldzj/env';
+
+export const env = parseEnv({
+  SITE_URL: { type: 'url', protocols: ['http', 'https'] },
+});
+// SITE_URL=ftp://example.com fails: "ftp://example.com" is not an http or https URL
+```
+
+Schemes match in any case, and `protocols: []` is a type error. The value is returned as given, not normalised: the URL
+parser must accept it, but `https://example.com/a b`, whose space the parser would encode, comes back with its space.
+
+### Lists
+
+A `list` gives strings. To check each item, give it an `item`: a schema, or a built-in type without the list's own
+options (`default`, `optional`, `secret` and `separator` go on the list).
+
+```ts
+import { parseEnv } from '@kldzj/env';
+import * as z from 'zod';
+
+export const env = parseEnv({
+  ADMIN_EMAILS: { type: 'list', item: z.email() },
+  PORTS: { type: 'list', item: { type: 'port' }, default: [8080] },
+  ORIGINS: { type: 'list', item: { type: 'url', protocols: ['https'] }, separator: ' ' },
+});
+// env.ADMIN_EMAILS: string[] · env.PORTS: number[] · env.ORIGINS: string[]
+// ADMIN_EMAILS=ann@example.com,nope fails: "ann@example.com,nope": item 2 "nope": Invalid email address
+```
+
+Items are counted from 1, after empty ones are dropped. One problem names up to 3 bad items, then how many more
+(`; and 2 more`). For a secret list it names them by number only: `item 2 is not a port (1–65535)`. A schema can also
+split the value itself, as in `z.string().transform((s) => s.split(',')).pipe(z.array(z.email()))`, but then its
+problem reads `(at [1])`, counted from 0.
 
 An empty value (`FOO=`) counts as unset, for every kind of variable. A variable with neither `default` nor `optional`
 that is unset is reported as `is missing`.
@@ -132,9 +189,13 @@ export const env = parseEnv({
 - To mark a schema's variable secret, wrap it: `{ schema, secret: true }`. `secret` is the only option it takes:
   `default`, `optional`, `type` or `parser` next to `schema` is a type error and, at runtime, a definition error such
   as `has a default next to its schema: put the default in the schema`.
-- A problem shows the schema's first message, followed by its path if it has one, such as `(at port)`.
-- Schemas must be synchronous. An async one (such as zod's `.refine(async …)`) is reported as
-  `uses an async schema; only synchronous schemas are supported`.
+- A problem shows the schema's first message, followed by where in the parsed value it is, if the schema says:
+  `(at port)` for a key, `(at [1])` for the second item of an array (indices count from 0), `(at servers[0].port)` for
+  both ([errors](#errors-and-secrets)).
+- Schemas must be synchronous. An async one (such as zod's `.refine(async …)`) is reported as `has a schema that
+  returned a promise (an async schema, or a function in it that threw); only synchronous schemas are supported`. zod
+  answers with a promise, too, when any function in a schema throws (`transform`, `refine`, `check`, `preprocess`):
+  report the problem instead of throwing, with `ctx.issues.push(…)` as in [this JSON schema](#errors-and-secrets).
 
 ### Custom parsers
 
@@ -156,7 +217,8 @@ export const env = parseEnv({
 // env.LAUNCH_DATE: Date. With LAUNCH_DATE=soon, the problem reads: "soon": is not a date
 ```
 
-`optional: true` makes it `Date | undefined`; `secret: true` hides both the value and the thrown message. A `default`
+`optional: true` makes it `Date | undefined`; with `secret: true` the problem reads `is invalid: ` and the thrown
+message with the value masked ([secrets](#secrets)), so don't put the value in that message. A `default`
 is used as given for an unset or empty value, without calling the parser (as in v1), so it must have the parser's
 result type, such as `default: new Date(0)`: `default: 'now'` is a type error here. A `type` next to a `parser`,
 which v1 accepted, still compiles and is ignored: the parser decides the type.
@@ -333,14 +395,57 @@ export const publicEnv = parsePublicEnv(
 );
 ```
 
-Plain definitions and `[value, definition]` entries can be mixed. Without `env`, a plain definition is a definition
-error (`pass its value: [process.env.VITE_API_URL, …]`). The mismatch check is for Next.js: Vite does not put its
-variables into `process.env`.
+Plain definitions and `[value, definition]` entries can be mixed. Without `env`, a plain definition is a type error
+at that entry, `… is not assignable to type '"pass its value: [process.env.VITE_API_URL, …], or pass options.env
+(with explicit type arguments, also its type)"'`, and a definition error at runtime. The mismatch check is for
+Next.js: Vite does not put its variables into `process.env`.
+
+`parsePublicEnv` runs when the page loads, in the browser, so a missing `VITE_` variable passes `vite build` and
+shows up as a blank page with an `EnvError` in the browser console. To fail the build instead, check the same
+definition in `vite.config.ts`, with the variables that `vite build` builds in. Keep the definition in a module of its
+own, so that the page and the config share it:
+
+```ts
+// src/env.definition.ts
+import type { PublicEnvDefinition } from '@kldzj/env/public';
+import * as z from 'zod';
+
+export const publicDefinition = {
+  VITE_API_URL: z.url(),
+  VITE_DEBUG: { type: 'boolean', default: false },
+} as const satisfies PublicEnvDefinition;
+```
+
+```ts
+// src/env.public.ts
+import { parsePublicEnv } from '@kldzj/env/public';
+import { publicDefinition } from './env.definition';
+
+export const publicEnv = parsePublicEnv(publicDefinition, { env: import.meta.env });
+```
+
+```ts
+// vite.config.ts
+import { defineConfig, loadEnv } from 'vite';
+import { parsePublicEnv } from '@kldzj/env/public';
+import { publicDefinition } from './src/env.definition.ts';
+
+export default defineConfig(({ mode }) => {
+  // the VITE_ variables of this mode's .env files and of the environment, as Vite builds them in
+  parsePublicEnv(publicDefinition, { env: loadEnv(mode, process.cwd(), 'VITE_') });
+  return {};
+});
+```
+
+`vite build` and the dev server then stop with the list of problems. `loadEnv` reads the `.env` files of a directory:
+`process.cwd()` when you run Vite where they are; if your config sets `root` or `envDir`, pass that directory. The
+config imports the definition with its `.ts` extension, as Vite asks of config imports (the `tsconfig.node.json` of
+Vite's templates allows it with `allowImportingTsExtensions`).
 
 ### Rules for both
 
 - A definition is anything `parseEnv` accepts, except `secret`: a public variable ends up in the browser bundle.
-  `secret: true` is a type error, and a definition error at runtime.
+  `secret: true` is a type error that says so, and a definition error at runtime.
 - The checks, the `EnvError` and the frozen result are the same as `parseEnv`'s.
 
 ### Server variables stay on the server
@@ -355,6 +460,12 @@ parseEnv() reads server environment variables and ran in browser code. Import pu
 It counts as a browser when `window` and `document` exist and `process.versions.node` does not. Tests in jsdom or
 happy-dom and Electron renderers with Node integration are not affected, nor is a call that passes `options.env`.
 
+This error shows in the browser, not in the build: in Next.js, server rendering of a client component runs on the
+server, where `parseEnv` is allowed. For a build error instead, make `import 'server-only';` the first line of
+`env.ts`: when a client component imports it, `next build` then fails with an error that names `server-only`.
+Next.js handles the import itself (install the `server-only` package if your linter asks for it). Outside Next.js,
+such as in a script run with Node.js or in a test runner, importing that `env.ts` throws, as `server-only` intends.
+
 ## Building without the variables (`next build`)
 
 `next build` runs your server code: it imports every route to collect its settings, and it renders the pages it can
@@ -363,7 +474,8 @@ variables, such as a Docker image built once and configured where it runs, fails
 `DATABASE_URL  is missing`. A page marked `export const dynamic = 'force-dynamic'` fails the same way: Next.js still
 imports it.
 
-For such a build, pass `skip`:
+`skip` is for build steps like this one, which import server modules where the server's variables are not set. For
+such a build, pass it:
 
 ```ts
 // env.ts
@@ -384,12 +496,22 @@ and set the variable for the build command only, as in this Dockerfile line:
 RUN SKIP_ENV_CHECK=1 npm run build
 ```
 
+Next.js loads `.env` files in the build as well: `next build` and `next start` read `.env.production.local`,
+`.env.local`, `.env.production` and `.env` (a variable already in the environment wins). So if the Docker build
+context holds a `.env.local` or `.env.production`, the build sees their variables after all; list them in
+`.dockerignore` to build without them ([Next.js environment variables](https://nextjs.org/docs/app/guides/environment-variables)).
+
+Tests are not a build step: give them the variables instead of `skip`, in the test runner's environment or as
+`parseEnv(definition, { env: { … } })` where a test calls it, since with `skip` every read throws. Nor should a test
+meet `onError: 'exit'` with a bad value: it ends the test worker, or throws where the runner replaces `process.exit`
+(vitest); give tests valid variables, and use the default, `onError: 'throw'`, where a test checks a failure.
+
 With `skip: true`, `parseEnv` still checks the definitions (a mistake there still fails the build) and still throws in
 browser code, but it reads no variable. It returns an object with every defined key, and reading any of them throws
 an `EnvError`:
 
 ```text
-DATABASE_URL was read, but environment checking was skipped (parseEnv() ran with skip: true). Set it for this build and turn skip off, or read it only at request time.
+DATABASE_URL was read, but environment checking was skipped (parseEnv() ran with skip: true). Run with the variables and without skip, or read it later, inside a request handler or function.
 ```
 
 Only reading a value throws: `await`, `console.log`, `in` and `Object.keys` work on the object, while spreading it or
@@ -440,6 +562,64 @@ passing it to `JSON.stringify` reads every value and so throws.
 
 `parsePublicEnv` has no `skip`: Next.js builds public variables into the code, so `next build` needs them anyway.
 
+## Next.js: stop at startup
+
+`next start` reports ready before it imports your routes, so a server `env.ts` that only routes import runs at the
+first request: a broken environment answers every request with a 500 and leaves the error in the log. To check the
+variables when the server starts, import `env.ts` from the instrumentation hook, which Next.js runs once at startup,
+and let `parseEnv` exit on a problem:
+
+```ts
+// instrumentation.ts, next to app/ (or in src/)
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    await import('./instrumentation-node');
+  }
+}
+```
+
+```ts
+// instrumentation-node.ts: imported only in the Node.js runtime, never in the edge runtime
+import './env';
+```
+
+```ts
+// env.ts
+import 'server-only';
+import { parseEnv } from '@kldzj/env';
+
+export const env = parseEnv(
+  {
+    DATABASE_URL: { type: 'url', secret: true },
+    SITE_URL: { type: 'url', protocols: ['https'] },
+  },
+  { onError: 'exit', skip: process.env.SKIP_ENV_CHECK === '1' },
+);
+```
+
+With a broken environment, `next start` prints the list right after its ready line and exits with code 1, before it
+serves a request:
+
+```text
+2 environment variables are invalid:
+  DATABASE_URL  is missing
+  SITE_URL      "http://example.com" is not an https URL
+```
+
+Without `onError: 'exit'`, Next.js catches the error of the hook, logs it, and keeps serving 500s. The import goes
+through `instrumentation-node.ts` so that the edge runtime never loads `env.ts`: its `process.exit` throws and it has
+no `process.stderr`, so there `onError: 'exit'` throws the `EnvError`, as in browser code. Edge middleware or an edge
+route that imports `env.ts` gets the same thrown error.
+
+More for Next.js:
+
+- Don't define `PORT`: `next start` reads it, and sets it, before your code runs, so a check of it never sees a bad
+  value.
+- `import 'server-only';` first in `env.ts` makes importing it into a client component a build error
+  ([why](#server-variables-stay-on-the-server)).
+- `skip` keeps `next build` working without the server's variables; Next.js loads `.env.local` and `.env.production`
+  in the build too ([building without the variables](#building-without-the-variables-next-build)).
+
 ## Errors and secrets
 
 Started with this environment, the [quick start](#quick-start)'s `env.ts`
@@ -452,7 +632,7 @@ throws an `EnvError` whose message lists every problem, in definition order:
 
 ```text
 5 environment variables are invalid:
-  DATABASE_URL  is invalid (value hidden)
+  DATABASE_URL  is not a URL of the form scheme://…
   PORT          "80a" is not a port (1–65535)
   LOG_LEVEL     "verbose" is not one of debug, info, warn
   ADMIN_EMAIL   "admin@localhost": Invalid email address
@@ -465,17 +645,65 @@ schema, the schema's first message); [checks](#rules-across-variables) can add m
 itself, such as an unknown `type` or an `enum` without `values`, are an `EnvError` too, thrown before any value is
 read.
 
+When a schema says where in the value it produced the problem is, the message ends with that path. This schema
+parses JSON and checks what it holds; bad JSON is an issue of its own, since a zod transform that throws makes zod's
+check async:
+
+```ts
+import { parseEnv } from '@kldzj/env';
+import * as z from 'zod';
+
+const json = z.string().transform((text, ctx) => {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    ctx.issues.push({ code: 'custom', message: 'is not valid JSON', input: text });
+    return z.NEVER;
+  }
+});
+
+export const env = parseEnv({
+  SERVERS: json.pipe(z.array(z.object({ host: z.string(), port: z.number() }))),
+});
+```
+
+With `SERVERS=[{"host":"a","port":80},{"host":"b"}]`, the problem ends with
+`Invalid input: expected number, received undefined (at [1].port)`: `[1]` is the item at index 1 of the array, the
+second one (indices count from 0), and `.port` its key. A `list` with an [`item`](#lists) names its bad items by
+number instead, counting from 1: `"a@b.co,nope": item 2 "nope": Invalid email address`.
+
 ### Secrets
 
-- With `secret: true`, a problem reads only `is missing` or `is invalid (value hidden)`, or, for an async schema,
-  `uses an async schema; only synchronous schemas are supported`, which says nothing about the value. Neither the value
-  nor a schema's or parser's message (which can quote the value) appears in the error's `message`, `issues` or
-  `stack`, and the error has no `cause`.
+- With `secret: true`, a problem says what is wrong without the value:
+  - A built-in type gives what it expects, as for other variables but without the quoted value:
+    `PORT  is not a port (1–65535)`, `DATABASE_URL  is not a URL of the form scheme://…`.
+  - A schema or a parser gives `is invalid: ` and its own message, made safe first. Every occurrence of the value (in
+    any case, as given or JSON-escaped) and of the user and password in it, every quoted segment (`"…"`, `'…'`, `“…”`,
+    `` `…` ``), every run of 6 characters or more that also occurs in the value (in any case), and a number as
+    JavaScript prints it (valibot's `received 123` for `00123`) becomes `***`. The result is kept on one line and cut
+    at 160 characters (`…`). Libraries quote the value they saw, often lowercased,
+    trimmed or one item of a list, so quoted text goes even when it is not the value: valibot's
+    `Invalid email: Received "…"` reads `is invalid: Invalid email: Received ***`, and zod's
+    `must start with "whsec_"` reads `must start with ***`.
+  - It reads `is invalid (value hidden)` instead when nothing but masks and punctuation would be left, when the value
+    is over 4,096 characters or the message over 65,536 (not searched), or when a value under 6 characters occurs
+    inside a word of the message, where a mask would give it away (`Inv***lid` for the value `a`).
+  - `is missing`, `is not a string` and `has a schema that returned a promise (…)` read as for other variables: they
+    say nothing about the value.
+  - The value is not in the error's `message`, `issues` or `stack`, and the error has no `cause`.
+- The limit: a schema's or parser's message is shown, so masking is what keeps the value out of it. It cannot catch a
+  piece of the value under 6 characters that the message repeats without quotes (one short item of a list, a user or
+  password under 6 characters), or the value changed beyond its case and number format (reversed, encoded, hashed);
+  and a mask shows where a word of 6 characters or more of the library's own message also occurs in the value, which
+  tells something about a passphrase made of words. So a parser should not put the value, or anything made from it,
+  in its message: say what is wrong (`expected a key that starts with sk_`), not what it got.
 - Other values are quoted, cut at 40 characters (`…`), with the credentials in a URL masked:
   `postgres://app:hunter2@db/app` shows as `"postgres://***@db/app"`, also where a schema's or parser's message repeats
-  the value, or only its user, its password or all of the credentials together (each one of 6 characters or more that does not also occur in the rest of the value).
-  Still mark connection strings and API keys `secret: true`: masking covers only the user and password in a URL, and
-  the rest of the value is shown.
+  the value, or only its user, its password or all of the credentials together (each one of 6 characters or more that
+  does not also occur in the rest of the value). Still mark connection strings and API keys `secret: true`: masking
+  covers only the user and password in a URL, and the rest of the value is shown. A `mailto:` address has none:
+  `mailto:ops@example.com` is shown as it is, unless a `:` follows `mailto:` before the last `@`
+  (`mailto:user:password@host` shows as `"mailto:***@host"`).
 - In the messages of the issues that [checks](#rules-across-variables) return, the value of every `secret` variable is
   masked as `***`, whatever its length: as given, as parsed (a number as its text), JSON-escaped, and its URL
   credentials alone (as above). Inside a parsed object or array, such as a `json` value or a list, every string and
@@ -494,26 +722,39 @@ read.
 
 ### Handling the error
 
-`parseEnv` only throws; printing and exiting are up to you. To print just the list, without a stack trace:
+An uncaught `EnvError` stops a Node.js server at startup, but Node prints it with a stack trace and the line of
+`parseEnv` that threw. To print just the list and exit with code 1, pass `onError: 'exit'`:
 
 ```ts
-import { EnvError, parseEnv } from '@kldzj/env';
+import { parseEnv } from '@kldzj/env';
 
-function loadEnv() {
-  try {
-    return parseEnv({
-      DATABASE_URL: { type: 'url', secret: true },
-      PORT: { type: 'port', default: 3000 },
-    });
-  } catch (err) {
-    if (!(err instanceof EnvError)) throw err;
-    console.error(err.message);
-    process.exit(1);
-  }
-}
-
-export const env = loadEnv();
+export const env = parseEnv(
+  {
+    DATABASE_URL: { type: 'url', secret: true },
+    PORT: { type: 'port', default: 3000 },
+  },
+  { onError: 'exit' },
+);
 ```
+
+```text
+$ node server.js
+2 environment variables are invalid:
+  DATABASE_URL  is missing
+  PORT          "80a" is not a port (1–65535)
+$ echo $?
+1
+```
+
+- It exits for every `EnvError`: bad values, a [check](#rules-across-variables)'s issue, or a mistake in the
+  definition. Any other error, such as one that a check throws, is thrown as usual.
+- With `skip: true` nothing is read, so nothing exits. Where the process cannot exit, it throws the `EnvError`: in
+  browser code (`parsePublicEnv` has no `onError`), in Next.js's edge runtime, whose `process.exit` throws, and under
+  a test runner that replaces `process.exit` with a stub that throws or returns (after printing the list).
+- In Next.js, import `env.ts` from the instrumentation hook, so that this happens at startup
+  ([Next.js: stop at startup](#nextjs-stop-at-startup)).
+- The default, `onError: 'throw'`, throws. To decide yourself, such as to log the problems elsewhere first, catch
+  the error: `err instanceof EnvError`, then `err.message` or `err.issues`.
 
 ## .env files
 
@@ -533,7 +774,8 @@ export const env = parseEnv({ PORT: { type: 'port', default: 3000 } });
 ```
 
 Either way, variables already set in the environment win over the file. `--env-file-if-exists=.env` (Node.js 22.9 or
-later) ignores a missing file. Next.js and Vite load `.env` files themselves.
+later) ignores a missing file. Next.js and Vite load `.env` files themselves (in Next.js, `next build` too:
+[building without the variables](#building-without-the-variables-next-build)).
 
 ## Migrating from v1
 
@@ -642,22 +884,83 @@ export const publicEnv = parsePublicEnv({
 Code that read a public value from `env` reads it from `publicEnv`. [Public variables → Next.js](#nextjs) explains the
 `[process.env.NEXT_PUBLIC_…, schema]` entries, and the check that catches an entry that passes the wrong variable.
 
+With `@t3-oss/env-core`, a Node.js server and a Vite front end usually have one `createEnv` each:
+
+```ts
+// server/env.ts
+import { createEnv } from '@t3-oss/env-core';
+import * as z from 'zod';
+
+export const env = createEnv({
+  server: {
+    DATABASE_URL: z.url(),
+    PORT: z.coerce.number().default(3000),
+  },
+  runtimeEnv: process.env,
+  emptyStringAsUndefined: true,
+});
+```
+
+```ts
+// web/src/env.ts
+import { createEnv } from '@t3-oss/env-core';
+import * as z from 'zod';
+
+export const env = createEnv({
+  clientPrefix: 'VITE_',
+  client: {
+    VITE_API_URL: z.url(),
+  },
+  runtimeEnv: import.meta.env,
+  emptyStringAsUndefined: true,
+});
+```
+
+They become:
+
+```ts
+// server/env.ts
+import { parseEnv } from '@kldzj/env';
+import * as z from 'zod';
+
+export const env = parseEnv(
+  {
+    DATABASE_URL: { schema: z.url(), secret: true },
+    PORT: z.coerce.number().default(3000),
+  },
+  { onError: 'exit' },
+);
+```
+
+```ts
+// web/src/env.ts
+import { parsePublicEnv } from '@kldzj/env/public';
+import * as z from 'zod';
+
+export const env = parsePublicEnv({ VITE_API_URL: z.url() }, { env: import.meta.env });
+```
+
+Neither `createEnv` nor these check a `VITE_` variable at build time: to fail `vite build` on a missing one, see
+[Vite](#vite). Browser code in Vite has no `process.env.NODE_ENV`: read `import.meta.env.MODE` (the mode, `production`
+for `vite build`) or `import.meta.env.PROD` (`true` in a production build) instead.
+
 What each option of `createEnv` becomes:
 
 | t3-env | @kldzj/env |
 |---|---|
-| `server` | the definition of `parseEnv`, in a module that only server code imports. Schemas carry over as they are; `{ schema, secret: true }` keeps a value out of error messages |
+| `server` | the definition of `parseEnv`, in a module that only server code imports. Schemas carry over as they are. `{ schema, secret: true }` keeps the value out of error messages: they say what is wrong, with the value masked ([secrets](#secrets)) |
 | `client` | the definition of `parsePublicEnv` from `@kldzj/env/public`, in a module of its own: `[process.env.NEXT_PUBLIC_X, schema]` for each variable in Next.js, or plain entries with `{ env: import.meta.env }` in Vite ([public variables](#public-variables)) |
 | `shared` | none: define the variable in both modules (see below) |
 | `clientPrefix` | none: the bundler builds only its own prefixed variables (`NEXT_PUBLIC_`, `VITE_`) into browser code, and the public module lists only those |
 | `runtimeEnv`, `runtimeEnvStrict`, `experimental__runtimeEnv` | the server module reads `process.env` itself (or `options.env`). In the public module, each Next.js entry passes its own `process.env.NEXT_PUBLIC_X`, as `experimental__runtimeEnv` listed them; Vite passes `{ env: import.meta.env }` |
-| `skipValidation` | `skip` in `parseEnv`, but reading a value then throws (see below). `parsePublicEnv` has no `skip`: Next.js builds public values into the code, so the build needs them anyway |
+| `skipValidation` | `skip` in `parseEnv`, for build steps such as `next build` that import server modules without the server's variables; reading a value then throws (see below). In tests, set the variables, or pass `env` to `parseEnv`, instead. `parsePublicEnv` has no `skip`: Next.js builds public values into the code, so the build needs them anyway |
 | `emptyStringAsUndefined` | always on: an empty value counts as unset, so a `default` or `.default()` applies |
 | `createFinalSchema` | `checks`: functions that return an issue for each broken rule across variables ([rules across variables](#rules-across-variables)). They do not transform the result: compute derived values in your own code |
-| `onValidationError` | catch the `EnvError` that `parseEnv` throws; its `issues` list every problem ([handling the error](#handling-the-error)) |
+| `onValidationError` | `onError: 'exit'` to print the problems and exit, or catch the `EnvError` that `parseEnv` throws; its `issues` list every problem ([handling the error](#handling-the-error)) |
 | `onInvalidAccess` | none: server variables are never in browser code, and `parseEnv` throws as soon as browser code imports the server module (see below) |
 | `extends`, presets such as `vercel()` | none: define the platform variables you read, such as `VERCEL_URL: { type: 'string', optional: true }`. A definition shared by several apps can be spread into each call ([definitions in variables](#definitions-in-variables-and-wrappers)) |
 | `isServer` | none: `parseEnv` throws in a real browser (`window` and `document` exist, `process.versions.node` does not) unless `options.env` is passed. Tests in jsdom or happy-dom count as the server |
+| loading `.env` files | neither package loads them: Next.js and Vite do, and Node.js has `--env-file` ([.env files](#env-files)) |
 
 Three things work differently:
 
@@ -670,7 +973,8 @@ Three things work differently:
    that skips; read the variable when it is used instead
    ([building without the variables](#building-without-the-variables-next-build)).
 3. **There is no shared group.** A variable that both sides need, such as `NODE_ENV`, is defined in both modules, as
-   in the example above. Next.js builds `process.env.NODE_ENV` into browser code too.
+   in the example above. Next.js builds `process.env.NODE_ENV` into browser code too; Vite does not (read
+   `import.meta.env.MODE` there).
 
 ## API
 
@@ -700,18 +1004,20 @@ Each key of `definition` is a variable's name, and its value one of:
 
 | Definition | Type of the result |
 |---|---|
-| `{ type, default?, optional?, secret? }` and `values` (`enum`) or `separator` (`list`) | see [Built-in types](#built-in-types) |
+| `{ type, default?, optional?, secret? }` and `values` (`enum`), `protocols` (`url`) or `separator` and `item` (`list`) | see [Built-in types](#built-in-types) |
 | a Standard Schema, such as `z.url()` | the schema's output |
 | `{ schema, secret? }` | the schema's output |
 | `{ parser: (value: string, definition) => T, default?, optional?, secret? }` | `T`, or `T \| undefined` with `optional: true` and no `default`. A `default` must be a `T`: it is returned as given, not passed through the parser |
 
-A key that the definition's kind does not have, such as a misspelt `secrte`, is a type error at that key; at runtime
-it is ignored, as in v1. A bare schema is not checked for extra keys: it carries its own properties.
+A key that the definition's kind does not have, such as a misspelt `secrte`, is a type error at that key
+(`secrte is not an option of this variable`); at runtime it is ignored, as in v1. A bare schema is not checked for
+extra keys: it carries its own properties.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `env` | `{ [name: string]: string \| undefined }` | `process.env` | where to read the variables from (its own keys only). Passing it also skips the browser check |
 | `skip` | `boolean` | `false` | for build steps such as `next build`: check the definitions, read no variable. Reading a value of the result throws. Never set it where the app runs |
+| `onError` | `'throw' \| 'exit'` | `'throw'` | `'exit'`: for an `EnvError`, print its message to stderr and exit with code 1 instead of throwing ([handling the error](#handling-the-error)) |
 | `checks` | `EnvCheck[]` | none | rules across variables, such as "production needs `SITE_URL`": each gets the parsed variables and returns an issue named after one of them, an array of them, or `undefined`, `null` or `false`. Their issues join the variables' issues in the one `EnvError` ([rules across variables](#rules-across-variables)) |
 | `throwOnNaN` | `boolean` | none | deprecated; no effect, invalid numbers always throw |
 
@@ -721,11 +1027,13 @@ From `@kldzj/env/public`, for code that runs in the browser ([public variables](
 `definition` is `[value, definition]` or, with `options.env`, a plain definition read from `env` by name. Definitions
 cannot be `secret`. Same checks, errors and frozen result as `parseEnv`, without the browser check. On the server,
 outside production (`NODE_ENV` is not `production`), a `[value, definition]` entry whose value differs from
-`process.env[key]`, or is unset while `process.env[key]` is set, is a problem.
+`process.env[key]`, or is unset while `process.env[key]` is set, is a problem. To give the definition's type
+explicitly with plain definitions, give `options.env`'s type too:
+`parsePublicEnv<typeof definition, typeof env>(definition, { env })`.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `env` | `{ [name: string]: unknown }` | none | where plain definitions read their values (Vite: `import.meta.env`) |
+| `env` | `{ [name: string]: unknown }` | none | where plain definitions read their values (Vite: `import.meta.env`). Without it, every entry is `[value, definition]`, and a plain definition is a type error |
 | `checks` | `EnvCheck[]` | none | rules across variables, as in `parseEnv` ([rules across variables](#rules-across-variables)) |
 
 ### `EnvError`
@@ -778,8 +1086,9 @@ From `@kldzj/env`:
 
 - `EnvDefinition`: variable names mapped to `VarDefinition`s. `VarDefinition`: one variable, a `BuiltinVar`, a
   `StandardSchemaV1`, a `SchemaVar` or a `ParserVar`.
-- `BuiltinVar`: one of `StringVar`, `NumberVar`, `IntegerVar`, `BooleanVar`, `PortVar`, `UrlVar`, `EnumVar`, `ListVar`
-  and `JsonVar`. `SchemaVar`: `{ schema, secret? }`. `ParserVar<T>`: `{ parser, default?, optional?, secret? }`, and
+- `BuiltinVar`: one of `StringVar`, `NumberVar`, `IntegerVar`, `BooleanVar`, `PortVar`, `UrlVar`, `EnumVar`, `ListVar`,
+  `ListOfVar<I>` (a list with an `item` of type `I`, a `ListItem`: a `StandardSchemaV1` or a `BuiltinItem`) and
+  `JsonVar`. `SchemaVar`: `{ schema, secret? }`. `ParserVar<T>`: `{ parser, default?, optional?, secret? }`, and
   a deprecated `type`, which is ignored.
 - `ParsedEnv<D>`: what `parseEnv` returns for a definition `D`; `VarOutput<V>`: the type one variable produces.
 - `CheckedDefinition<D>`: the constraint `parseEnv` puts on its definition.
@@ -798,8 +1107,8 @@ From `@kldzj/env/public`: `PublicEnvDefinition`, `PublicEntry` (one entry), `Pub
 
 - Node.js 22 or later.
 - TypeScript 5.0 or later for the types. zod 4 itself supports TypeScript 5.5 or later.
-- Schemas: zod 4 and 3.25 or later, valibot 1 and arktype 3 are tested; any other validator that implements Standard
-  Schema v1 works too.
+- Schemas: zod 4, zod 3.24 or later (the first zod 3 with Standard Schema; the tests use 3.25), valibot 1 and
+  arktype 3; any other validator that implements Standard Schema v1 works too.
 - The package is CommonJS: `require('@kldzj/env')` and `import { parseEnv } from '@kldzj/env'` both work.
 
 ## License

@@ -9,8 +9,6 @@ import { parsePublicEnv } from '../src/public';
 import type { StandardSchemaV1 } from '../src/standard-schema';
 import { assertHidden, envError } from './helpers';
 
-const HIDDEN = 'is invalid (value hidden)';
-
 /** A hand-written Standard Schema whose validate is `fn`. */
 function custom(fn: (value: unknown) => StandardSchemaV1.Result<unknown> | Promise<StandardSchemaV1.Result<unknown>>): StandardSchemaV1 {
   return { '~standard': { version: 1, vendor: 'test', validate: fn } };
@@ -21,6 +19,8 @@ interface Library {
   optional: unknown;
   required: unknown;
   secretUrl: unknown;
+  /** What a secret's failure of `secretUrl` on "hunter2" reads: the library's message, without the value. */
+  secretUrlMessage: string;
   transform: unknown;
   defaulted: unknown;
 }
@@ -64,10 +64,10 @@ function suite(name: string, lib: Library): void {
       });
     });
 
-    test('a secret schema failure is hidden', () => {
+    test('a secret schema failure shows the reason, never the value', () => {
       const def = { URL: { schema: lib.secretUrl as StandardSchemaV1, secret: true } };
       const err = envError(() => parseEnv(def, { env: { URL: 'hunter2' } }));
-      assert.deepEqual(err.issues, [{ name: 'URL', message: HIDDEN }]);
+      assert.deepEqual(err.issues, [{ name: 'URL', message: lib.secretUrlMessage }]);
       assertHidden(err, 'hunter2');
       const missing = envError(() => parseEnv(def, { env: {} }));
       assert.deepEqual(missing.issues, [{ name: 'URL', message: 'is missing' }]);
@@ -80,6 +80,7 @@ suite('zod 4', {
   optional: z.string().optional(),
   required: z.string(),
   secretUrl: z.url(),
+  secretUrlMessage: 'is invalid: Invalid URL',
   transform: z.string().transform(Number),
   defaulted: z.coerce.number().default(3000),
 });
@@ -88,6 +89,7 @@ suite('zod 3', {
   optional: z3.string().optional(),
   required: z3.string(),
   secretUrl: z3.string().url(),
+  secretUrlMessage: 'is invalid: Invalid url',
   transform: z3.string().transform(Number),
   defaulted: z3.coerce.number().default(3000),
 });
@@ -96,6 +98,7 @@ suite('valibot', {
   optional: v.optional(v.string()),
   required: v.string(),
   secretUrl: v.pipe(v.string(), v.url()),
+  secretUrlMessage: 'is invalid: Invalid URL: Received ***',
   transform: v.pipe(v.string(), v.transform(Number)),
   defaulted: v.optional(v.pipe(v.string(), v.transform(Number)), '3000'),
 });
@@ -104,6 +107,7 @@ suite('arktype', {
   optional: type('string | undefined'),
   required: type('string'),
   secretUrl: type('string.url'),
+  secretUrlMessage: 'is invalid: must be a URL string',
   transform: type('string.numeric.parse'),
   defaulted: type('string.numeric.parse | undefined').pipe((n) => n ?? 3000),
 });
@@ -150,7 +154,7 @@ describe('schemas, library independent', () => {
   });
 
   test('async schema is a clear issue, from either entry, and names neither', () => {
-    const ASYNC = 'uses an async schema; only synchronous schemas are supported';
+    const ASYNC = 'has a schema that returned a promise (an async schema, or a function in it that threw); only synchronous schemas are supported';
     const schema = custom(() => Promise.resolve({ value: 1 }));
     const err = envError(() => parseEnv({ A: schema, S: { schema, secret: true } }, { env: { A: 'x', S: 'x' } }));
     // a secret's async issue says nothing about the value, so it stays readable
@@ -163,6 +167,47 @@ describe('schemas, library independent', () => {
       { name: 'A', message: ASYNC },
       { name: 'B', message: ASYNC },
     ]);
+  });
+
+  test("any function in a zod schema that throws makes zod's check async: the same issue", () => {
+    const ASYNC = 'has a schema that returned a promise (an async schema, or a function in it that threw); only synchronous schemas are supported';
+    const boom = (): never => {
+      throw new Error('boom');
+    };
+    const schemas = {
+      TRANSFORM: z.string().transform((text) => JSON.parse(text) as unknown),
+      REFINE: z.string().refine(boom),
+      CHECK: z.string().check(boom),
+      PREPROCESS: z.preprocess(boom, z.string()),
+    };
+    const err = envError(() =>
+      parseEnv(schemas, { env: { TRANSFORM: '{', REFINE: 'x', CHECK: 'x', PREPROCESS: 'x' } }),
+    );
+    assert.deepEqual(err.issues, [
+      { name: 'TRANSFORM', message: ASYNC },
+      { name: 'REFINE', message: ASYNC },
+      { name: 'CHECK', message: ASYNC },
+      { name: 'PREPROCESS', message: ASYNC },
+    ]);
+  });
+
+  test("the README's JSON schema: bad JSON is an issue, and a problem inside names its path", () => {
+    const json = z.string().transform((text, ctx) => {
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        ctx.issues.push({ code: 'custom', message: 'is not valid JSON', input: text });
+        return z.NEVER;
+      }
+    });
+    const servers = json.pipe(z.array(z.object({ host: z.string(), port: z.number() })));
+    const issue = (raw: string): string => envError(() => parseEnv({ SERVERS: servers }, { env: { SERVERS: raw } })).issues[0]!.message;
+    assert.equal(issue('[{"host":"a"'), '"[{\\"host\\":\\"a\\"": is not valid JSON');
+    assert.equal(
+      issue('[{"host":"a","port":80},{"host":"b"}]'),
+      '"[{\\"host\\":\\"a\\",\\"port\\":80},{\\"host\\":\\"b\\"}]": Invalid input: expected number, received undefined (at [1].port)',
+    );
+    assert.deepEqual(parseEnv({ SERVERS: servers }, { env: { SERVERS: '[{"host":"a","port":80}]' } }).SERVERS, [{ host: 'a', port: 80 }]);
   });
 
   test('async schema rejection is swallowed', async () => {
@@ -183,6 +228,30 @@ describe('schemas, library independent', () => {
     const schema = custom(() => ({ issues: [{ message: 'bad', path: [{ key: 'a' }, 'b'] }] }));
     const err = envError(() => parseEnv({ A: schema }, { env: { A: 'x' } }));
     assert.deepEqual(err.issues, [{ name: 'A', message: '"x": bad (at a.b)' }]);
+  });
+
+  test('an issue path shows numbers in brackets and keys dotted', () => {
+    const at = (path: ReadonlyArray<PropertyKey | StandardSchemaV1.PathSegment>): string => {
+      const schema = custom(() => ({ issues: [{ message: 'bad', path }] }));
+      return envError(() => parseEnv({ A: schema }, { env: { A: 'x' } })).issues[0]!.message;
+    };
+    assert.equal(at([1]), '"x": bad (at [1])');
+    assert.equal(at([{ key: 1 }]), '"x": bad (at [1])');
+    assert.equal(at(['a', 0, { key: 'b' }]), '"x": bad (at a[0].b)');
+    assert.equal(at([0, 'b', 2, 3]), '"x": bad (at [0].b[2][3])');
+    assert.equal(at(['$id', '_x9']), '"x": bad (at $id._x9)');
+    // a key that is not a name is quoted in brackets, so a dot or a space in it cannot mislead
+    assert.equal(at(['a.b', 'my key', '0', '']), '"x": bad (at ["a.b"]["my key"]["0"][""])');
+    assert.equal(at([Symbol('s'), 'a']), '"x": bad (at [Symbol(s)].a)');
+  });
+
+  test('a list split by a zod schema shows the bad item as [index]', () => {
+    const origins = z
+      .string()
+      .transform((value) => value.split(','))
+      .pipe(z.array(z.url()));
+    const err = envError(() => parseEnv({ ALLOWED_ORIGINS: origins }, { env: { ALLOWED_ORIGINS: 'http://ok.com,notaurl' } }));
+    assert.deepEqual(err.issues, [{ name: 'ALLOWED_ORIGINS', message: '"http://ok.com,notaurl": Invalid URL (at [1])' }]);
   });
 
   test('an empty issue path adds nothing', () => {
@@ -221,7 +290,7 @@ describe('schemas, library independent', () => {
       { name: 'A', message: '"x": boom' },
     ]);
     const err = envError(() => parseEnv({ A: { schema, secret: true } }, { env: { A: 'hunter2' } }));
-    assert.deepEqual(err.issues, [{ name: 'A', message: HIDDEN }]);
+    assert.deepEqual(err.issues, [{ name: 'A', message: 'is invalid: boom' }]);
     assertHidden(err, 'hunter2');
   });
 
@@ -241,7 +310,7 @@ describe('schemas, library independent', () => {
   test('a secret schema message that echoes the value never leaks', () => {
     const schema = custom((value) => ({ issues: [{ message: `bad ${String(value)}`, path: ['hunter2'] }] }));
     const err = envError(() => parseEnv({ A: { schema, secret: true } }, { env: { A: 'hunter2' } }));
-    assert.deepEqual(err.issues, [{ name: 'A', message: HIDDEN }]);
+    assert.deepEqual(err.issues, [{ name: 'A', message: 'is invalid: bad *** (at ***)' }]);
     assertHidden(err, 'hunter2');
   });
 

@@ -49,10 +49,11 @@ describe('parsePublicEnv', () => {
     assert.deepEqual(err.issues, [{ name: 'toString', message: 'is missing' }]);
   });
 
-  test('a plain definition without options.env is a definition error', () => {
+  test('a plain definition without options.env is a definition error (and a type error)', () => {
+    // @ts-expect-error pass its value: [process.env.A, …]
     const err = envError(() => parsePublicEnv({ A: { type: 'string' }, B: ['b', { type: 'string' }] }));
     assert.match(err.message, /environment variable definition/);
-    assert.deepEqual(err.issues, [{ name: 'A', message: 'pass its value: [process.env.A, …]' }]);
+    assert.deepEqual(err.issues, [{ name: 'A', message: 'pass its value: [process.env.A, …], or pass options.env' }]);
   });
 
   test('reports every problem at once', () => {
