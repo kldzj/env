@@ -1,7 +1,7 @@
 // Compiled by `yarn test:types`, never run. Imports the package by its own name, so it checks the built .d.ts files.
 import * as z from 'zod';
-import { EnvError, parsePublicEnv, type ParsedPublicEnv, type ParsePublicEnvOptions, type PublicEntry, type PublicEnvDefinition, type PublicVarDefinition } from '@kldzj/env/public';
-import { EnvError as ServerEnvError } from '@kldzj/env';
+import { EnvError, parsePublicEnv, type CheckedPublicDefinition, type EnvCheck, type ParsedPublicEnv, type ParsePublicEnvOptions, type PublicEntry, type PublicEnvDefinition, type PublicVarDefinition } from '@kldzj/env/public';
+import { EnvError as ServerEnvError, parseEnv, type EnvCheck as ServerEnvCheck } from '@kldzj/env';
 
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Expect<T extends true> = T;
@@ -196,3 +196,146 @@ parsePublicEnv({
   // @ts-expect-error misspelt `secret`, in one member of a union (reported at the entry)
   A: [process.env.A, cond ? { type: 'string', secrte: true } : { type: 'port' }],
 });
+
+// checks: the same option as parseEnv's, each check's `env` typed as the result
+type PaymentsEnv = {
+  readonly NEXT_PUBLIC_SITE_URL: string;
+  readonly NEXT_PUBLIC_PAYMENTS: 'live' | 'test';
+  readonly NEXT_PUBLIC_WHEN: Date;
+  readonly VITE_DEBUG: boolean;
+};
+const payments = parsePublicEnv(
+  {
+    NEXT_PUBLIC_SITE_URL: [process.env.NEXT_PUBLIC_SITE_URL, z.url()],
+    NEXT_PUBLIC_PAYMENTS: [process.env.NEXT_PUBLIC_PAYMENTS, { type: 'enum', values: ['live', 'test'] }],
+    NEXT_PUBLIC_WHEN: [process.env.NEXT_PUBLIC_WHEN, { parser: (value) => new Date(value) }],
+    VITE_DEBUG: { type: 'boolean', default: false },
+  },
+  {
+    env: viteEnv,
+    checks: [
+      (env) => {
+        type Env = Expect<Equals<typeof env, PaymentsEnv>>;
+        return (
+          env.NEXT_PUBLIC_PAYMENTS === 'test' &&
+          new URL(env.NEXT_PUBLIC_SITE_URL).hostname !== 'localhost' && {
+            name: 'NEXT_PUBLIC_PAYMENTS',
+            message: 'test runs only on localhost',
+          }
+        );
+      },
+      (env) => (env.VITE_DEBUG ? [{ name: 'VITE_DEBUG', message: 'is on' }] : null),
+    ],
+  },
+);
+export type Payments = Expect<Equals<typeof payments, PaymentsEnv>>;
+const onlyLocally: EnvCheck<{ readonly NEXT_PUBLIC_PAYMENTS: string }> = (env) =>
+  env.NEXT_PUBLIC_PAYMENTS === 'test' && undefined;
+export const publicChecked: ParsePublicEnvOptions<{ NEXT_PUBLIC_PAYMENTS: readonly [string | undefined, { type: 'string' }] }> = {
+  checks: [onlyLocally],
+};
+export type PublicDefaultOptions = Expect<Equals<ParsePublicEnvOptions, ParsePublicEnvOptions<PublicEnvDefinition>>>;
+export type SameCheck = Expect<Equals<EnvCheck<PaymentsEnv>, ServerEnvCheck<PaymentsEnv>>>;
+// @ts-expect-error a check that reads a key the definition does not have
+parsePublicEnv({ NEXT_PUBLIC_SITE_URL: [process.env.NEXT_PUBLIC_SITE_URL, z.url()] }, { checks: [onlyLocally] });
+parsePublicEnv(
+  { NEXT_PUBLIC_SITE_URL: [process.env.NEXT_PUBLIC_SITE_URL, z.url()], VITE_DEBUG: { type: 'boolean', default: false } },
+  {
+    env: viteEnv,
+    checks: [
+      (env) => env.VITE_DEBUG && { name: 'VITE_DEBUG', message: 'is on' },
+      // @ts-expect-error a name that is not a variable of the definition
+      (env) => env.VITE_DEBUG && { name: 'VITE_DEBGU', message: 'is on' },
+    ],
+  },
+);
+// a check without parameters that names a variable leaves a parser's untyped `value` a string (see parse-env.ts)
+export const publicNamedNextToParser = parsePublicEnv(
+  { VITE_SHOUT: { parser: (value) => value.toUpperCase() }, NEXT_PUBLIC_LEN: [undefined, { parser: (value) => value.length }] },
+  { env: viteEnv, checks: [() => ({ name: 'VITE_SHOUT', message: 'is loud' }), () => ({ name: 'NEXT_PUBLIC_LEN', message: 'is long' })] },
+);
+export type PublicNamedNextToParser = Expect<
+  Equals<typeof publicNamedNextToParser, Readonly<{ VITE_SHOUT: string; NEXT_PUBLIC_LEN: number }>>
+>;
+// a generic wrapper adds a check of its own, named after a variable its constraint requires
+function loadPublicWithCheck<const D extends CheckedPublicDefinition<D> & { readonly VITE_SITE_URL: PublicEntry }>(
+  definition: D,
+) {
+  return parsePublicEnv(definition, {
+    env: viteEnv,
+    checks: [() => ({ name: 'VITE_SITE_URL', message: 'is checked by the wrapper' })],
+  });
+}
+export function loadPublicWithMisspeltCheck<
+  const D extends CheckedPublicDefinition<D> & { readonly VITE_SITE_URL: PublicEntry },
+>(definition: D) {
+  // @ts-expect-error a name its constraint does not require
+  return parsePublicEnv(definition, { env: viteEnv, checks: [() => ({ name: 'VITE_SITE_ULR', message: 'is checked' })] });
+}
+export const publicSiteChecked = loadPublicWithCheck({ VITE_SITE_URL: { type: 'url' }, VITE_DEBUG: { type: 'boolean', default: false } });
+export type PublicSiteChecked = Expect<
+  Equals<typeof publicSiteChecked, { readonly VITE_SITE_URL: string; readonly VITE_DEBUG: boolean }>
+>;
+// a parser's default has the parser's type, in a tuple and in a plain definition
+parsePublicEnv(
+  {
+    // @ts-expect-error a string default for a parser that returns a Date
+    NEXT_PUBLIC_AT: [process.env.NEXT_PUBLIC_AT, { parser: (value) => new Date(value), default: 'now' }],
+    // @ts-expect-error in a plain definition too
+    VITE_AT: { parser: (value: string) => new Date(value), default: 'now' },
+  },
+  { env: viteEnv },
+);
+const publicAt = parsePublicEnv({
+  NEXT_PUBLIC_AT: [process.env.NEXT_PUBLIC_AT, { parser: (value) => new Date(value), default: new Date(0) }],
+});
+export type PublicAt = Expect<Equals<typeof publicAt.NEXT_PUBLIC_AT, Date>>;
+// an enum needs at least one value, in a tuple and in a plain definition
+parsePublicEnv(
+  {
+    // @ts-expect-error an empty enum
+    NEXT_PUBLIC_MODE: [process.env.NEXT_PUBLIC_MODE, { type: 'enum', values: [] }],
+    // @ts-expect-error an empty enum
+    VITE_MODE: { type: 'enum', values: [] },
+  },
+  { env: viteEnv },
+);
+parsePublicEnv(
+  { NEXT_PUBLIC_SITE_URL: [process.env.NEXT_PUBLIC_SITE_URL, z.url()] },
+  {
+    checks: [
+      // @ts-expect-error misspelt key
+      (env) => !env.NEXT_PUBLIC_SITE_ULR && undefined,
+      // @ts-expect-error a message, not an issue
+      () => 'NEXT_PUBLIC_SITE_URL is wrong',
+      // @ts-expect-error checks are synchronous
+      async () => undefined,
+    ],
+  },
+);
+
+// the README's "Migrating from t3-env" example, as written there: the server module, then the public module
+export const env = parseEnv(
+  {
+    DATABASE_URL: { schema: z.url(), secret: true },
+    SITE_URL: z.url().optional(),
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  },
+  {
+    skip: !!process.env.SKIP_ENV_VALIDATION,
+    checks: [
+      (env) =>
+        env.NODE_ENV === 'production' && !env.SITE_URL && { name: 'SITE_URL', message: 'is required in production' },
+    ],
+  },
+);
+
+export const publicEnv = parsePublicEnv({
+  NEXT_PUBLIC_SENTRY_DSN: [process.env.NEXT_PUBLIC_SENTRY_DSN, z.url().optional()],
+  NODE_ENV: [process.env.NODE_ENV, z.enum(['development', 'test', 'production']).default('development')],
+});
+type NodeEnv = 'development' | 'test' | 'production';
+export type T3Migration = [
+  Expect<Equals<typeof env, { readonly DATABASE_URL: string; readonly SITE_URL: string | undefined; readonly NODE_ENV: NodeEnv }>>,
+  Expect<Equals<typeof publicEnv, { readonly NEXT_PUBLIC_SENTRY_DSN: string | undefined; readonly NODE_ENV: NodeEnv }>>,
+];

@@ -1,5 +1,9 @@
-export interface EnvIssue {
-  readonly name: string;
+/**
+ * One problem: the variable it is about, and what is wrong. `N` narrows the name, as a check's issues have it: one of
+ * the variables of the definition.
+ */
+export interface EnvIssue<N extends string = string> {
+  readonly name: N;
   readonly message: string;
 }
 
@@ -41,8 +45,11 @@ function maskUserinfo(value: string): string {
   return span ? `${value.slice(0, span.start)}***${value.slice(span.end)}` : value;
 }
 
-/** A credential shorter than this (`git`, `app`) is likely a word elsewhere in a message, so it is not masked alone. */
-const MIN_MASKED_ALONE = 6;
+/**
+ * A credential shorter than this (`git`, `app`) is likely a word elsewhere in a message, so it is not masked alone. The
+ * same holds for a piece of a secret's parsed value (a `json` field, a list item).
+ */
+export const MIN_MASKED_ALONE = 6;
 
 /** `text` as it appears inside a JSON string. */
 function jsonEscaped(text: string): string {
@@ -89,10 +96,15 @@ function echoRanges(message: string, echoes: readonly Echo[]): [number, number][
  * values (each text costs one scan of the message).
  */
 export function redactValue(message: string, raw: string): string {
+  return maskEchoes(message, credentialEchoes(raw));
+}
+
+/** The echoes of `raw`'s credentials that `redactValue` hides; none for a value without credentials. */
+function credentialEchoes(raw: string): Echo[] {
   const span = userinfoSpan(raw);
-  if (!span) return message;
+  if (!span) return [];
   const userinfo = raw.slice(span.start, span.end);
-  if (userinfo === '') return message;
+  if (userinfo === '') return [];
   const colon = userinfo.indexOf(':');
   const pieces = colon < 0 ? [userinfo] : [userinfo, userinfo.slice(0, colon), userinfo.slice(colon + 1)];
   const rest = [raw.slice(0, span.start), raw.slice(span.end)];
@@ -105,6 +117,11 @@ export function redactValue(message: string, raw: string): string {
   const echoes: Echo[] = [];
   for (const text of new Set([`${userinfo}@`, jsonEscaped(`${userinfo}@`)])) echoes.push({ text, keep: 1 });
   for (const text of alone) echoes.push({ text, keep: 0 });
+  return echoes;
+}
+
+/** `message` with every occurrence of the echoes masked as `***`, overlapping or touching ones as one. */
+function maskEchoes(message: string, echoes: readonly Echo[]): string {
   let result = '';
   let from = 0;
   for (const [start, end] of echoRanges(message, echoes)) {
@@ -112,6 +129,30 @@ export function redactValue(message: string, raw: string): string {
     from = end;
   }
   return result + message.slice(from);
+}
+
+/**
+ * Hide the given secret values in a text the app wrote, such as a check's issue, which may quote them: each value,
+ * plain or JSON-escaped, wherever it occurs and whatever its length, and, for a value with credentials, its userinfo,
+ * user and password as `redactValue` finds them. Occurrences that overlap or touch, of one secret or of several, are
+ * masked as one `***`, so no part of either is left. Empty values are ignored.
+ * The error's message shows the text on one line (`oneLine`), which joins what a line break separates. So when that
+ * line would still show a secret (a check split it across lines), the text becomes the line, masked: then the issue
+ * and the message show the same safe text. Otherwise the text keeps its line breaks. Linear for realistic values, as
+ * `redactValue` (each text costs one scan of the message, and of its line).
+ */
+export function redactSecrets(text: string, secrets: Iterable<string>): string {
+  const echoes: Echo[] = [];
+  for (const secret of secrets) {
+    if (secret === '') continue;
+    for (const echo of new Set([secret, jsonEscaped(secret)])) echoes.push({ text: echo, keep: 0 });
+    echoes.push(...credentialEchoes(secret));
+  }
+  const masked = maskEchoes(text, echoes);
+  const line = oneLine(masked);
+  if (line === masked) return masked;
+  const maskedLine = maskEchoes(line, echoes);
+  return maskedLine === line ? masked : maskedLine;
 }
 
 /** Quote a raw value for an error message: mask credentials, cut to 40 characters (with `…` only when cut), then JSON-escape. */
@@ -122,7 +163,9 @@ export function formatValue(value: string): string {
   return JSON.stringify(shown);
 }
 
-function header(count: number, kind: 'value' | 'definition'): string {
+/** The header line: how many variables (or definitions) have a problem, each counted once however many it has. */
+function header(issues: readonly EnvIssue[], kind: 'value' | 'definition'): string {
+  const count = new Set(issues.map((issue) => issue.name)).size;
   const noun = kind === 'definition' ? 'environment variable definition' : 'environment variable';
   return count === 1 ? `1 ${noun} is invalid:` : `${count} ${noun}s are invalid:`;
 }
@@ -140,7 +183,8 @@ for (let code = 0; code < 0xa0; code++) {
 const escapeControl = (char: string): string => CONTROL_ESCAPES.get(char) as string;
 
 /**
- * Keeps a message (a parser's or schema's own text) on one line and free of control characters: a whitespace run
+ * Keeps a message (a parser's, schema's or check's own text) or a check's issue name on one line and free of control
+ * characters: a whitespace run
  * holding a line break becomes one space, or nothing at either end; then every other control character (a tab, ESC,
  * NUL, DEL, C1) is written as its `\u` escape, so it cannot move the cursor or recolour a terminal. Other whitespace is
  * kept. Each run and each character is matched once, so this is linear.
@@ -157,15 +201,18 @@ function oneLine(message: string): string {
 function describe(issues: readonly EnvIssue[], kind: EnvErrorKind): string {
   if (kind === 'browser') return BROWSER_MESSAGE;
   // one variable, read at the moment the error is thrown: a sentence that starts with its name
-  if (kind === 'skipped') return issues.map((issue) => `${issue.name} ${oneLine(issue.message)}`).join('\n');
-  const width = Math.max(0, ...issues.map((issue) => issue.name.length));
-  const lines = issues.map((issue) => `  ${issue.name.padEnd(width)}  ${oneLine(issue.message)}`);
-  return [header(issues.length, kind), ...lines].join('\n');
+  if (kind === 'skipped') return issues.map((issue) => `${oneLine(issue.name)} ${oneLine(issue.message)}`).join('\n');
+  // a check names its issues itself, so a name is kept on its line like a message
+  const names = issues.map((issue) => oneLine(issue.name));
+  const width = Math.max(0, ...names.map((name) => name.length));
+  const lines = issues.map((issue, i) => `  ${names[i].padEnd(width)}  ${oneLine(issue.message)}`);
+  return [header(issues, kind), ...lines].join('\n');
 }
 
 /**
- * Thrown with every problem found at once; `issues` is in definition order, each message as given. In `message`, each
- * issue is one aligned line.
+ * Thrown with every problem found at once; `issues` lists the variables' problems in definition order, then those of
+ * `options.checks` in check order, each name and message as given (a check's message with secret values masked). In
+ * `message`, a header counts the variables with a problem, and each issue is one aligned line.
  */
 export class EnvError extends Error {
   readonly issues: readonly EnvIssue[];

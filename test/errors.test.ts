@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { BROWSER_MESSAGE, EnvError, formatValue, redactValue } from '../src/errors';
+import { BROWSER_MESSAGE, EnvError, formatValue, redactSecrets, redactValue } from '../src/errors';
 import { isStandardSchema } from '../src/standard-schema';
 
 test('one issue: singular header, aligned line', () => {
@@ -247,5 +247,61 @@ test('redactValue runs in linear time', () => {
     const start = performance.now();
     redactValue(message, raw);
     assert.ok(performance.now() - start < 500, 'redactValue is too slow');
+  }
+});
+
+test('redactSecrets masks each secret wherever a text quotes it, plain or JSON-escaped', () => {
+  assert.equal(redactSecrets('key sk_live_123 (sk_live_123)', ['sk_live_123']), 'key *** (***)');
+  // whatever its length: a secret is never shown, even at the cost of a readable message
+  assert.equal(redactSecrets('port 5432 or 15432', ['5432']), 'port *** or 1***');
+  assert.equal(redactSecrets(`is ${JSON.stringify('pa"ss\\word')}`, ['pa"ss\\word']), 'is "***"');
+  // a URL's credentials too, as redactValue finds them
+  const url = 'postgres://admin:hunter2pass@db/x';
+  assert.equal(redactSecrets(`password hunter2pass, url ${url}`, [url]), 'password ***, url ***');
+  assert.equal(redactSecrets('login admin:hunter2pass@db failed', [url]), 'login ***@db failed');
+  // nothing to hide: unchanged
+  assert.equal(redactSecrets('SITE_URL is required', []), 'SITE_URL is required');
+  assert.equal(redactSecrets('SITE_URL is required', ['hunter2']), 'SITE_URL is required');
+});
+
+test('redactSecrets masks secrets that overlap or touch as one, and ignores empty ones', () => {
+  assert.equal(redactSecrets('abcdef12ghij', ['abcdef12', 'ef12ghij']), '***');
+  assert.equal(redactSecrets('abcdef12ef12ghij!', ['abcdef12', 'ef12ghij']), '***!');
+  assert.equal(redactSecrets('one two', ['one', 'two']), '*** ***');
+  assert.equal(redactSecrets('text', ['']), 'text');
+  assert.equal(redactSecrets('', ['secret']), '');
+});
+
+test('redactSecrets also masks a secret that the line of the message would show, where line breaks become one space', () => {
+  // the text as given when its line shows no secret, line breaks and all
+  assert.equal(redactSecrets('key line1\nline2.', ['line1\nline2']), 'key ***.');
+  assert.equal(redactSecrets('\nsecret-value\n', ['secret-value']), '\n***\n');
+  assert.equal(redactSecrets('one\ntwo', ['secret-value']), 'one\ntwo');
+  // else that line, masked: a secret split across lines, or next to a control character the line shows as an escape
+  assert.equal(redactSecrets('was correct\nhorse!', ['correct horse']), 'was ***!');
+  assert.equal(redactSecrets('one\ncorrect \r\n horse\ntwo', ['correct horse']), 'one *** two');
+  assert.equal(redactSecrets('\ncorrect\nhorse\n', ['correct horse']), '***');
+  assert.equal(redactSecrets('tab\there', ['tab\\u0009here']), '***');
+});
+
+test('redactSecrets runs in linear time for realistic values', () => {
+  // as in redactValue's test: long secrets and credentials that do not repeat themselves
+  const long = [`${'a'.repeat(50_000)}b`, `postgres://u:${'a'.repeat(1_000)}b@h/x`];
+  const cases: Array<[text: string, secrets: string[]]> = [
+    ['a'.repeat(1_000_000), long],
+    [`${'a'.repeat(50_000)}b`.repeat(20), long],
+    ['u:'.repeat(500_000), long],
+    // a one-character secret that occurs at every position: 200,000 ranges to merge, which a quadratic merge could not
+    // do in time
+    ['a'.repeat(200_000), ['a']],
+    // line breaks everywhere: the line is mapped back to the text once
+    ['a\n'.repeat(500_000), long],
+    ['correct\nhorse '.repeat(70_000), ['correct horse']],
+    ['\u0007'.repeat(200_000), ['\\u0007']],
+  ];
+  for (const [text, secrets] of cases) {
+    const start = performance.now();
+    redactSecrets(text, secrets);
+    assert.ok(performance.now() - start < 500, 'redactSecrets is too slow');
   }
 });

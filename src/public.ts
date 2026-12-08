@@ -1,7 +1,18 @@
 import { EnvError } from './errors';
-import { resolveAll, resolveVar, runVars, type ResolvedVar } from './core';
+import { checkList, resolveAll, resolveVar, runVars, type ResolvedVar } from './core';
 import { hasWindow } from './runtime';
-import type { BuiltinVar, NoUnknownKeys, ParserVar, RouteVar, SchemaVar, SchemaVarShape, VarOutput } from './types';
+import type {
+  BuiltinVar,
+  EnvCheck,
+  IssueName,
+  NoInference,
+  NoUnknownKeys,
+  ParserVar,
+  RouteVar,
+  SchemaVar,
+  SchemaVarShape,
+  VarOutput,
+} from './types';
 import type { StandardSchemaV1 } from './standard-schema';
 
 /** A variable definition without `secret`: a public variable ends up in the browser bundle, so it is never secret. */
@@ -62,9 +73,17 @@ export type ParsedPublicEnv<D extends PublicEnvDefinition> = {
   readonly [K in keyof D]: VarOutput<DefinitionOf<D[K]>>;
 };
 
-export interface ParsePublicEnvOptions {
+export interface ParsePublicEnvOptions<D extends PublicEnvDefinition = PublicEnvDefinition> {
   /** Where plain definitions read their values from, by name (Vite: `import.meta.env`). */
   env?: { readonly [name: string]: unknown };
+  /**
+   * Rules across variables, as in `parseEnv`: they run after every variable is read, also when some are invalid, and
+   * their issues join the variables' issues in the one `EnvError`. Each issue is named after the variable to fix, one
+   * of the definition's: another name does not compile, and at runtime it is a `TypeError` that names the check. A
+   * check that reads an invalid variable stops there and adds nothing, since that variable's own problem is reported.
+   */
+  // NoInference: see ParseEnvOptions
+  checks?: readonly EnvCheck<ParsedPublicEnv<D>, IssueName<NoInference<D>>>[];
 }
 
 function isSecret(def: unknown): boolean {
@@ -89,14 +108,14 @@ function serverValue(name: string): string | undefined {
 
 /**
  * Reads public variables, for code that runs in the browser too. Each entry is `[process.env.NAME, definition]` (the
- * bundler can only inline a literal `process.env.NAME`) or a plain definition read from `options.env`. Same checks,
- * errors and frozen result as `parseEnv`; it has no browser guard. On the server, outside production, a tuple whose
- * value differs from `process.env[name]`, or is unset while `process.env[name]` is set, is reported: it is a
- * copy-paste slip such as `[process.env.OTHER, …]`.
+ * bundler can only inline a literal `process.env.NAME`) or a plain definition read from `options.env`. Same checks
+ * (`options.checks` included), errors and frozen result as `parseEnv`; it has no browser guard. On the server, outside
+ * production, a tuple whose value differs from `process.env[name]`, or is unset while `process.env[name]` is set, is
+ * reported: it is a copy-paste slip such as `[process.env.OTHER, …]`.
  */
 export function parsePublicEnv<const D extends CheckedPublicDefinition<D>>(
   definition: D,
-  options?: ParsePublicEnvOptions,
+  options?: ParsePublicEnvOptions<D>,
 ): ParsedPublicEnv<D> {
   const source = options?.env ?? undefined;
   const given = new Map<string, { raw: unknown; tuple: boolean }>();
@@ -119,6 +138,7 @@ export function parsePublicEnv<const D extends CheckedPublicDefinition<D>>(
     return v;
   };
   const vars = resolveAll(definition, resolve);
+  const checks = checkList(options?.checks);
   const items = vars.map((v) => {
     const { raw, tuple } = given.get(v.name) as { raw: unknown; tuple: boolean };
     if (tuple) {
@@ -135,9 +155,10 @@ export function parsePublicEnv<const D extends CheckedPublicDefinition<D>>(
     }
     return { v, raw };
   });
-  return runVars(items) as ParsedPublicEnv<D>;
+  return runVars(items, checks) as ParsedPublicEnv<D>;
 }
 
 export { EnvError };
 export type { EnvIssue } from './errors';
+export type { EnvCheck } from './types';
 export type { StandardSchemaV1 } from './standard-schema';

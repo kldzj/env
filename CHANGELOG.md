@@ -42,11 +42,16 @@ change.
 - A key that the definition's kind does not have, such as a misspelt `secrte: true` or a `separator` on a `string`, is
   a type error at that key, in `parseEnv` and `parsePublicEnv`, so a v1 definition with such a key no longer compiles
   (v1 ignored it). At runtime it is still ignored. Bare Standard Schemas are not checked for extra keys.
+- A `parser`'s `default` must have the parser's return type, in `parseEnv` and `parsePublicEnv`:
+  `{ parser: (value) => new Date(value), default: 'now' }` is a type error (v1 compiled it and typed the variable
+  `Date`, though a default is returned as given, so the value was the string `'now'`). Fix: make the default the
+  parser's type, or widen the parser's return type.
 
 ### Added
 
-- Built-in types `integer`, `port`, `url`, `enum` (with `values`; typed as the union of its values, and a `default`
-  must be one of them), `json`, and `list` (with `separator`), of which v1's `array` is now an alias.
+- Built-in types `integer`, `port`, `url`, `enum` (with `values`, at least one, so `values: []` is a type error; typed
+  as the union of its values, and a `default` must be one of them), `json`, and `list` (with `separator`), of which v1's
+  `array` is now an alias.
 - Any Standard Schema v1 validator as a variable, such as zod 4 or 3.24 and later, valibot 1 or arktype 3. The package
   has no dependencies.
 - `secret: true` on any variable (`{ schema, secret: true }` for a schema): its problems read only `is missing` or
@@ -71,9 +76,27 @@ change.
   variables: `parseEnv(definition, { skip: process.env.SKIP_ENV_CHECK === '1' })` checks the definitions but reads no
   variable, and reading a value of its result throws an `EnvError` that names the variable. `parsePublicEnv` has no
   `skip`.
-- Exported types: `EnvDefinition`, `VarDefinition`, `VarOutput`, `CheckedDefinition`, one type per built-in
-  (`StringVar` to `JsonVar`, and `BuiltinVar`), `SchemaVar`, `ParserVar`, `EnvIssue` and `StandardSchemaV1`, and the
-  counterparts for public variables.
+- The `checks` option of `parseEnv` and `parsePublicEnv`, for rules across variables such as "production needs
+  `SITE_URL`": each check gets the parsed variables, typed as the result, and returns an issue (`{ name, message }`),
+  an array of them, or `undefined`, `null` or `false`. Checks run after every variable is read, also when some are
+  invalid, and their issues follow the variables' issues in the one `EnvError`, so a bad port and a missing `SITE_URL`
+  are reported together; its header counts each variable once. An issue is named after the variable to fix, one of the
+  definition's: another name is a type error (names built in a loop need a list `as const` or annotated with the
+  names), and at runtime a `TypeError` that names the check. A check that reads an invalid variable adds nothing. A
+  check that returns a promise, an `Error` or anything else but issues throws a `TypeError` that names it. In the
+  messages of the issues that checks return, the value of a `secret` variable is masked as `***` whatever its length
+  (so a very short secret garbles a message: with `e`, `is required` reads `is r***quir***d`), and so is every string
+  and number of 6 characters or more inside its parsed value, and every object key there of 6 or more that looks like
+  a token (a digit, or 20 characters or more), while a word-like key such as `production` stays readable; an error
+  that a check throws is not masked. No check runs with `skip`.
+- Exported types: `EnvDefinition`, `VarDefinition`, `VarOutput`, `CheckedDefinition`, one type per built-in (`StringVar`
+  to `JsonVar`, and `BuiltinVar`), `SchemaVar`, `ParserVar`, `EnvCheck` (with an optional second type argument for its
+  issues' names, by default the keys of its `env`), `EnvIssue` (with an optional type argument for its `name`, `string`
+  by default) and `StandardSchemaV1`, and the counterparts for public variables. `ParseEnvOptions` and
+  `ParsePublicEnvOptions` take the definition as an optional type argument, which types their `checks`.
+- A "Migrating from t3-env" section in the README: what each `createEnv` option becomes (`createFinalSchema` becomes
+  `checks`), a Next.js example before and after, and the three things that work differently: `parseEnv` throws when
+  browser code imports the server module, reading a value under `skip` throws, and there is no shared group.
 - A `LICENSE` file (MIT, as before).
 
 ### Deprecated

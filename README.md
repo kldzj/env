@@ -8,8 +8,9 @@ frozen object whose types follow from that description, or throws one error that
   [Standard Schema](https://github.com/standard-schema/standard-schema) validator can check a variable. This package
   depends on none of them.
 - **Short built-in types.** Numbers, ports, URLs, booleans, enums, lists and JSON need no schema library at all.
-- **Every problem at once, secrets never printed.** A missing variable, a bad port and an invalid URL are reported
-  together, and a variable marked `secret` never shows its value.
+- **Every problem at once, secrets kept out of errors.** A missing variable, a bad port, an invalid URL and a broken
+  rule across variables ("production needs `SITE_URL`") are reported together. The error never quotes a variable
+  marked `secret`, and masks its value where a rule's own message repeats it ([what is masked](#secrets)).
 - **Public variables written once.** For browser code in Next.js, each variable is one line,
   `[process.env.NEXT_PUBLIC_X, definition]`, and outside production a check catches a line that reads the wrong
   variable. In Vite, pass `import.meta.env` as a whole.
@@ -21,11 +22,13 @@ validator ([requirements](#requirements))
 - [Quick start](#quick-start)
 - [Built-in types](#built-in-types)
 - [Schemas and parsers](#schemas-and-parsers)
+- [Rules across variables](#rules-across-variables)
 - [Public variables](#public-variables)
 - [Building without the variables (`next build`)](#building-without-the-variables-next-build)
 - [Errors and secrets](#errors-and-secrets)
 - [.env files](#env-files)
 - [Migrating from v1](#migrating-from-v1)
+- [Migrating from t3-env](#migrating-from-t3-env)
 - [API](#api)
 
 ## Install
@@ -72,7 +75,7 @@ The examples are TypeScript, written as ES modules. For JavaScript, drop the typ
 | `boolean` | `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, in any case | `boolean` |
 | `port` | a whole number from 1 to 65535 | `number` |
 | `url` | a URL with a scheme, such as `https://example.com` or `postgres://db/app`; not `localhost:3000` | `string`, not normalised |
-| `enum` | one of `values`, matched exactly (case-sensitive) | the union of `values` |
+| `enum` | one of `values`, matched exactly (case-sensitive); `values: []` is a type error | the union of `values` |
 | `list` | a comma-separated list; items are trimmed and empty items dropped. `separator` changes the comma | `string[]` |
 | `array` | v1's name for `list` | `string[]` |
 | `json` | anything `JSON.parse` accepts | `unknown` |
@@ -154,9 +157,106 @@ export const env = parseEnv({
 ```
 
 `optional: true` makes it `Date | undefined`; `secret: true` hides both the value and the thrown message. A `default`
-is used as given for an unset or empty value, without calling the parser (as in v1), so give it the parser's result
-type, such as `default: new Date(0)`. A `type` next to a `parser`, which v1 accepted, still compiles and is ignored:
-the parser decides the type.
+is used as given for an unset or empty value, without calling the parser (as in v1), so it must have the parser's
+result type, such as `default: new Date(0)`: `default: 'now'` is a type error here. A `type` next to a `parser`,
+which v1 accepted, still compiles and is ignored: the parser decides the type.
+
+## Rules across variables
+
+Some rules involve more than one variable: a live server needs its site address and a mail provider. Write each one
+as a check, a function that gets the parsed variables and returns the problem it finds:
+
+```ts
+// env.ts
+import { parseEnv } from '@kldzj/env';
+
+export const env = parseEnv(
+  {
+    NODE_ENV: { type: 'enum', values: ['development', 'production', 'test'], default: 'development' },
+    PORT: { type: 'port', default: 3000 },
+    SITE_URL: { type: 'url', optional: true },
+    MAIL_PROVIDER: { type: 'enum', values: ['postmark', 'ses'], optional: true },
+  },
+  {
+    checks: [
+      (env) =>
+        env.NODE_ENV === 'production' && !env.SITE_URL && { name: 'SITE_URL', message: 'is required in production' },
+      (env) =>
+        env.NODE_ENV === 'production' &&
+        !env.MAIL_PROVIDER && { name: 'MAIL_PROVIDER', message: 'is required in production' },
+    ],
+  },
+);
+```
+
+Started with `NODE_ENV=production PORT=80a`, it reports the bad port and both rules in one `EnvError`:
+
+```text
+3 environment variables are invalid:
+  PORT           "80a" is not a port (1–65535)
+  SITE_URL       is required in production
+  MAIL_PROVIDER  is required in production
+```
+
+- `env` has the result's type, so `env.SITE_URL` is `string | undefined` and a misspelt name is a type error. It is
+  frozen, but the objects in it, such as a `json` value or a list, are the result's own: a check must not change them.
+  Read `env` only while the check runs. One kept from an earlier call throws only when it reads a variable that was
+  invalid in that call; its other variables silently return that call's values.
+- A check returns an issue, `{ name, message }`, or an array of them, and `undefined`, `null` or `false` when the rule
+  holds, so `condition && { name, message }` works. An issue is named after the variable to fix, one of the
+  definition's: a misspelt `SITE_ULR` is a type error, and at runtime another name throws a `TypeError` that names the
+  check.
+- Checks run after every variable is read, also when some are invalid, so one start reports every problem. Their issues
+  come after the variables' issues, in check order. A check that reads an invalid variable stops there and adds
+  nothing, since that variable's own problem is listed. So keep one rule per check: an invalid `PORT` then silences only
+  the checks that read `PORT`.
+- Checks must be synchronous. A check that returns a promise, an `Error` (throw it instead) or anything else but
+  issues or "no problem" throws a `TypeError` that names it (`checks[1] returned a promise; …`), also if it read an
+  invalid variable. An error that a check throws is thrown as it is, unless the check read an invalid variable.
+- The value of a `secret` variable is masked as `***` wherever a check's message quotes it, and so are the longer
+  strings and numbers inside its parsed value, such as the token in a `json` variable, and the keys that look like
+  tokens ([what is masked](#secrets)). An error that a check throws is not masked, so keep secrets out of it.
+- With `skip: true`, no check runs. [`parsePublicEnv`](#parsepublicenvdefinition-options) takes `checks` too.
+
+Names built in a loop need a type that lists them: a list `as const`, or one annotated as
+`readonly ('SITE_URL' | 'MAIL_PROVIDER')[]`. A plain `string[]` could hold any name, so it does not compile. The two
+rules above, as one check that reports each missing variable:
+
+```ts
+const requiredInProduction = ['SITE_URL', 'MAIL_PROVIDER'] as const;
+
+// in checks:
+(env) =>
+  env.NODE_ENV === 'production' &&
+  requiredInProduction.filter((name) => !env[name]).map((name) => ({ name, message: 'is required in production' })),
+```
+
+This check reads every listed variable, so one invalid variable silences all of it: a `SITE_URL` that is not a URL is
+reported, but a missing `MAIL_PROVIDER` is then not. Keep rules that should be reported on their own in separate
+checks, as above. To collect issues in an array, give it the names' type,
+`const issues: EnvIssue<keyof typeof env & string>[] = []` (`EnvIssue` is a type from `@kldzj/env`); an
+`EnvIssue[]` could hold any name, so returning it does not compile.
+
+To write a check apart from the call, type it with `EnvCheck` and the variables it reads. It fits any definition that
+has them:
+
+```ts
+import { parseEnv, type EnvCheck } from '@kldzj/env';
+
+const needsSiteUrl: EnvCheck<{ readonly NODE_ENV: string; readonly SITE_URL: string | undefined }> = (env) =>
+  env.NODE_ENV === 'production' && !env.SITE_URL && { name: 'SITE_URL', message: 'is required in production' };
+
+export const env = parseEnv(
+  {
+    NODE_ENV: { type: 'string', default: 'development' },
+    SITE_URL: { type: 'url', optional: true },
+  },
+  { checks: [needsSiteUrl] },
+);
+```
+
+In the same call as a check written apart, annotate each parser's parameter, `parser: (value: string) => …`. Without
+it, TypeScript reports the parser's variable as a key the definition does not have, and `value` as implicitly `any`.
 
 ## Public variables
 
@@ -360,9 +460,10 @@ throws an `EnvError` whose message lists every problem, in definition order:
 ```
 
 `err.issues` has the same problems as `{ name, message }` objects, such as
-`{ name: 'PORT', message: '"80a" is not a port (1–65535)' }`. Each variable has at most one problem; for a schema it is
-the schema's first message. Mistakes in the definition itself, such as an unknown `type` or an `enum` without
-`values`, are an `EnvError` too, thrown before any value is read.
+`{ name: 'PORT', message: '"80a" is not a port (1–65535)' }`. Each variable has at most one problem of its own (for a
+schema, the schema's first message); [checks](#rules-across-variables) can add more. Mistakes in the definition
+itself, such as an unknown `type` or an `enum` without `values`, are an `EnvError` too, thrown before any value is
+read.
 
 ### Secrets
 
@@ -375,6 +476,20 @@ the schema's first message. Mistakes in the definition itself, such as an unknow
   the value, or only its user, its password or all of the credentials together (each one of 6 characters or more that does not also occur in the rest of the value).
   Still mark connection strings and API keys `secret: true`: masking covers only the user and password in a URL, and
   the rest of the value is shown.
+- In the messages of the issues that [checks](#rules-across-variables) return, the value of every `secret` variable is
+  masked as `***`, whatever its length: as given, as parsed (a number as its text), JSON-escaped, and its URL
+  credentials alone (as above). Inside a parsed object or array, such as a `json` value or a list, every string and
+  number of 6 characters or more is masked too, however deeply nested; shorter ones (`eu`, `3`) are likely words
+  elsewhere in the message. An object key there is masked when it looks like a token: 6 characters or more, and a digit
+  (`sk_live_51Hx…`, a UUID) or 20 characters or more. So a field name with a digit, such as `s3_bucket` or `oauth2`, is
+  masked too, which is the safe direction. A key that reads like a word (`production`, `enabled`, `client_email`) stays
+  readable, so a message can say "is required in production"; the cost is that a secret key without a digit and under 20
+  characters is shown, so keep secrets in values, not keys. Only plain data is read: not what a getter returns, nor the
+  entries of a `Map` or `Set`. Where the message's line would show a secret that a check split across lines, the message
+  becomes that line, masked.
+- Every occurrence is masked, so a very short secret garbles the message: with the secret `e`, `is required` reads
+  `is r***quir***d`. That is the safe direction, but a dummy secret such as `x` in a test fixture does it too.
+- An error that a check throws is thrown as it is, not masked: don't quote a secret in it.
 - `json` problems never quote the value: they read `is not valid JSON`.
 
 ### Handling the error
@@ -439,6 +554,7 @@ v1. What changes:
 | `throwOnNaN: true` to reject `NaN` | always on; the option is accepted and ignored |
 | `defaultParser` | removed: give the variable a `parser` or a schema |
 | a key that the definition's kind does not have, such as a misspelt `secrte: true`, was ignored | a type error at that key (at runtime it is still ignored) |
+| a parser's `default` of another type, such as `{ parser: (value) => new Date(value), default: 'now' }`, compiled and was typed as the parser's result (here `Date`), though it is returned as given | a type error: make the default the parser's type, or widen the parser's return type |
 | an optional variable without a value was left out of the result | it is there, as `undefined` |
 | a plain object | frozen, with `readonly` keys in its type |
 | deep imports such as `@kldzj/env/dist/parser` | only `@kldzj/env`, `@kldzj/env/public` and `@kldzj/env/package.json`; anything else fails with `ERR_PACKAGE_PATH_NOT_EXPORTED` |
@@ -448,10 +564,118 @@ v1. What changes:
 
 The changes are listed in full in the [changelog](CHANGELOG.md).
 
+## Migrating from t3-env
+
+[t3-env](https://env.t3.gg)'s `createEnv` puts server and client variables in one `env` object that works on both
+sides. Here they are two modules: a server module that calls `parseEnv`, and a public module that calls
+`parsePublicEnv` from `@kldzj/env/public`. Your schemas carry over unchanged: a zod, valibot or arktype schema is a
+variable definition.
+
+A typical Next.js `env.ts` for t3-env
+
+```ts
+// src/env.ts
+import { createEnv } from '@t3-oss/env-nextjs';
+import * as z from 'zod';
+
+export const env = createEnv({
+  server: {
+    DATABASE_URL: z.url(),
+    SITE_URL: z.url().optional(),
+  },
+  client: {
+    NEXT_PUBLIC_SENTRY_DSN: z.url().optional(),
+  },
+  shared: {
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  },
+  experimental__runtimeEnv: {
+    NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN,
+    NODE_ENV: process.env.NODE_ENV,
+  },
+  emptyStringAsUndefined: true,
+  skipValidation: !!process.env.SKIP_ENV_VALIDATION,
+  createFinalSchema: (shape, isServer) =>
+    z.object(shape).refine((env) => !isServer || env.NODE_ENV !== 'production' || env.SITE_URL !== undefined, {
+      error: 'is required in production',
+      path: ['SITE_URL'],
+    }),
+});
+```
+
+becomes a server module
+
+```ts
+// src/env.ts: server code only
+import { parseEnv } from '@kldzj/env';
+import * as z from 'zod';
+
+export const env = parseEnv(
+  {
+    DATABASE_URL: { schema: z.url(), secret: true },
+    SITE_URL: z.url().optional(),
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  },
+  {
+    skip: !!process.env.SKIP_ENV_VALIDATION,
+    checks: [
+      (env) =>
+        env.NODE_ENV === 'production' && !env.SITE_URL && { name: 'SITE_URL', message: 'is required in production' },
+    ],
+  },
+);
+```
+
+and a public module:
+
+```ts
+// src/env.public.ts: safe to import in client components
+import { parsePublicEnv } from '@kldzj/env/public';
+import * as z from 'zod';
+
+export const publicEnv = parsePublicEnv({
+  NEXT_PUBLIC_SENTRY_DSN: [process.env.NEXT_PUBLIC_SENTRY_DSN, z.url().optional()],
+  NODE_ENV: [process.env.NODE_ENV, z.enum(['development', 'test', 'production']).default('development')],
+});
+```
+
+Code that read a public value from `env` reads it from `publicEnv`. [Public variables → Next.js](#nextjs) explains the
+`[process.env.NEXT_PUBLIC_…, schema]` entries, and the check that catches an entry that passes the wrong variable.
+
+What each option of `createEnv` becomes:
+
+| t3-env | @kldzj/env |
+|---|---|
+| `server` | the definition of `parseEnv`, in a module that only server code imports. Schemas carry over as they are; `{ schema, secret: true }` keeps a value out of error messages |
+| `client` | the definition of `parsePublicEnv` from `@kldzj/env/public`, in a module of its own: `[process.env.NEXT_PUBLIC_X, schema]` for each variable in Next.js, or plain entries with `{ env: import.meta.env }` in Vite ([public variables](#public-variables)) |
+| `shared` | none: define the variable in both modules (see below) |
+| `clientPrefix` | none: the bundler builds only its own prefixed variables (`NEXT_PUBLIC_`, `VITE_`) into browser code, and the public module lists only those |
+| `runtimeEnv`, `runtimeEnvStrict`, `experimental__runtimeEnv` | the server module reads `process.env` itself (or `options.env`). In the public module, each Next.js entry passes its own `process.env.NEXT_PUBLIC_X`, as `experimental__runtimeEnv` listed them; Vite passes `{ env: import.meta.env }` |
+| `skipValidation` | `skip` in `parseEnv`, but reading a value then throws (see below). `parsePublicEnv` has no `skip`: Next.js builds public values into the code, so the build needs them anyway |
+| `emptyStringAsUndefined` | always on: an empty value counts as unset, so a `default` or `.default()` applies |
+| `createFinalSchema` | `checks`: functions that return an issue for each broken rule across variables ([rules across variables](#rules-across-variables)). They do not transform the result: compute derived values in your own code |
+| `onValidationError` | catch the `EnvError` that `parseEnv` throws; its `issues` list every problem ([handling the error](#handling-the-error)) |
+| `onInvalidAccess` | none: server variables are never in browser code, and `parseEnv` throws as soon as browser code imports the server module (see below) |
+| `extends`, presets such as `vercel()` | none: define the platform variables you read, such as `VERCEL_URL: { type: 'string', optional: true }`. A definition shared by several apps can be spread into each call ([definitions in variables](#definitions-in-variables-and-wrappers)) |
+| `isServer` | none: `parseEnv` throws in a real browser (`window` and `document` exist, `process.versions.node` does not) unless `options.env` is passed. Tests in jsdom or happy-dom count as the server |
+
+Three things work differently:
+
+1. **`parseEnv` throws when browser code imports the server module, not when it reads a server variable.** With
+   t3-env, one `env` object served both sides, and only reading a server variable in the browser threw. So a shared
+   utility that browser code imports must not import the server module at all, not even to read a public value from
+   it: move public values to the public module, and import that ([why](#server-variables-stay-on-the-server)).
+2. **With `skip: true`, reading a value throws.** t3-env's `skipValidation` handed back the raw, unchecked values.
+   Code that reads a variable when its module loads, such as a client created at the top of a module, fails a build
+   that skips; read the variable when it is used instead
+   ([building without the variables](#building-without-the-variables-next-build)).
+3. **There is no shared group.** A variable that both sides need, such as `NODE_ENV`, is defined in both modules, as
+   in the example above. Next.js builds `process.env.NODE_ENV` into browser code too.
+
 ## API
 
 ```ts
-import { parseEnv, EnvError, type EnvDefinition, type CheckedDefinition, type ParsedEnv } from '@kldzj/env';
+import { parseEnv, EnvError, type EnvDefinition, type CheckedDefinition, type ParsedEnv, type EnvCheck } from '@kldzj/env';
 import { parsePublicEnv } from '@kldzj/env/public';
 ```
 
@@ -464,7 +688,8 @@ object with exactly the keys of `definition` (an optional variable without a val
 - for mistakes in the definition (an unknown `type`, an `enum` without `values`, a `schema` that is not a Standard
   Schema, …), before any value is read. Its first line then reads `2 environment variable definitions are invalid:`
   (with the count);
-- for every variable that is missing or invalid;
+- for every variable that is missing or invalid, and every issue that `options.checks` return
+  ([rules across variables](#rules-across-variables));
 - in a browser, unless `options.env` is passed ([browser check](#server-variables-stay-on-the-server)).
 
 With `skip: true`, it checks the definitions but reads no variable, and returns an object with every key of
@@ -478,7 +703,7 @@ Each key of `definition` is a variable's name, and its value one of:
 | `{ type, default?, optional?, secret? }` and `values` (`enum`) or `separator` (`list`) | see [Built-in types](#built-in-types) |
 | a Standard Schema, such as `z.url()` | the schema's output |
 | `{ schema, secret? }` | the schema's output |
-| `{ parser: (value: string, definition) => T, default?, optional?, secret? }` | `T`, or `T \| undefined` with `optional: true` and no `default`. A `default` is returned as given, not passed through the parser |
+| `{ parser: (value: string, definition) => T, default?, optional?, secret? }` | `T`, or `T \| undefined` with `optional: true` and no `default`. A `default` must be a `T`: it is returned as given, not passed through the parser |
 
 A key that the definition's kind does not have, such as a misspelt `secrte`, is a type error at that key; at runtime
 it is ignored, as in v1. A bare schema is not checked for extra keys: it carries its own properties.
@@ -487,6 +712,7 @@ it is ignored, as in v1. A bare schema is not checked for extra keys: it carries
 |---|---|---|---|
 | `env` | `{ [name: string]: string \| undefined }` | `process.env` | where to read the variables from (its own keys only). Passing it also skips the browser check |
 | `skip` | `boolean` | `false` | for build steps such as `next build`: check the definitions, read no variable. Reading a value of the result throws. Never set it where the app runs |
+| `checks` | `EnvCheck[]` | none | rules across variables, such as "production needs `SITE_URL`": each gets the parsed variables and returns an issue named after one of them, an array of them, or `undefined`, `null` or `false`. Their issues join the variables' issues in the one `EnvError` ([rules across variables](#rules-across-variables)) |
 | `throwOnNaN` | `boolean` | none | deprecated; no effect, invalid numbers always throw |
 
 ### `parsePublicEnv(definition, options?)`
@@ -500,12 +726,15 @@ outside production (`NODE_ENV` is not `production`), a `[value, definition]` ent
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `env` | `{ [name: string]: unknown }` | none | where plain definitions read their values (Vite: `import.meta.env`) |
+| `checks` | `EnvCheck[]` | none | rules across variables, as in `parseEnv` ([rules across variables](#rules-across-variables)) |
 
 ### `EnvError`
 
 `class EnvError extends Error`, thrown by both functions, with `name` `'EnvError'` and
-`issues: readonly { name: string; message: string }[]`, one per variable with a problem, in definition order. Its
-`message` is a header line and one aligned line per issue. The browser check's error has no issues, only its message.
+`issues: readonly { name: string; message: string }[]`: one per variable with a problem, in definition order, then
+those that `options.checks` return, in check order, with secret values masked in their messages. Its `message` is a
+header line and one aligned line per issue. The header counts the variables with a problem
+(`2 environment variables are invalid:`). The browser check's error has no issues, only its message.
 Reading a value under `skip` throws one with a single issue for that variable, and a one-line message that starts
 with its name.
 `@kldzj/env` and `@kldzj/env/public` export the same class, so `instanceof` works with either.
@@ -518,9 +747,10 @@ checks the definition and keeps those types. Without `as const`, an enum's `valu
 annotation loses them: with `const definition: EnvDefinition = …`, every value is `unknown`, and
 `const name: StringVar = { type: 'string', optional: true }` drops the `| undefined`.
 
-`parseEnv` also checks that an enum's `default` is one of its `values`, and that no definition has a key its kind does
-not have. A generic function that passes its definition on to `parseEnv` needs the same constraint,
-`CheckedDefinition`, which gives it both checks; one that merges definitions needs a cast:
+`parseEnv` also checks that an enum has values and that its `default` is one of them, that a parser's `default` has
+the parser's type, and that no definition has a key its kind does not have. A generic function that passes its
+definition on to `parseEnv` needs the same constraint, `CheckedDefinition`, which gives it these checks; one that
+merges definitions needs a cast:
 
 ```ts
 import { parseEnv, type CheckedDefinition, type EnvDefinition, type ParsedEnv } from '@kldzj/env';
@@ -553,12 +783,16 @@ From `@kldzj/env`:
   a deprecated `type`, which is ignored.
 - `ParsedEnv<D>`: what `parseEnv` returns for a definition `D`; `VarOutput<V>`: the type one variable produces.
 - `CheckedDefinition<D>`: the constraint `parseEnv` puts on its definition.
-- `ParseEnvOptions`, `EnvIssue` (`{ name, message }`) and `StandardSchemaV1` (the Standard Schema interface).
+- `ParseEnvOptions<D>`, the options; `ParseEnvOptions` alone takes checks for any definition.
+- `EnvCheck<E, N>`: a check that gets `env` of type `E`, such as `EnvCheck<ParsedEnv<typeof definition>>`, or an
+  object type with only the variables it reads; its issues are named `N`, by default one of `E`'s keys.
+- `EnvIssue<N>` (`{ name, message }`, with a `name` of type `N`, `string` by default) and `StandardSchemaV1` (the
+  Standard Schema interface).
 - `Env`: deprecated, v1's name for `EnvDefinition`.
 
 From `@kldzj/env/public`: `PublicEnvDefinition`, `PublicEntry` (one entry), `PublicVarDefinition`,
-`ParsedPublicEnv<D>`, `ParsePublicEnvOptions` and `CheckedPublicDefinition<D>`, the counterparts of the above, and
-`EnvIssue` and `StandardSchemaV1`.
+`ParsedPublicEnv<D>`, `ParsePublicEnvOptions<D>` and `CheckedPublicDefinition<D>`, the counterparts of the above, and
+`EnvCheck`, `EnvIssue` and `StandardSchemaV1`.
 
 ### Requirements
 

@@ -1,4 +1,4 @@
-import { resolveAll, runVars, type ResolvedVar } from './core';
+import { checkList, resolveAll, runVars, type ResolvedVar } from './core';
 import { EnvError, SKIPPED_ISSUE } from './errors';
 import { isRealBrowser } from './runtime';
 import type { CheckedDefinition, ParsedEnv, ParseEnvOptions } from './types';
@@ -22,23 +22,25 @@ function skippedEnv(vars: readonly ResolvedVar[]): Readonly<Record<string, unkno
 
 /**
  * Reads and checks server environment variables. Returns a frozen object with exactly the defined keys, or throws one
- * `EnvError` listing every problem. Throws in browser code unless `options.env` is passed. With `options.skip`, checks
- * only the definitions and reads nothing (see `ParseEnvOptions.skip`).
+ * `EnvError` listing every problem, those that `options.checks` find included. Throws in browser code unless
+ * `options.env` is passed. With `options.skip`, checks only the definitions and reads nothing (see
+ * `ParseEnvOptions.skip`).
  */
 export function parseEnv<const D extends CheckedDefinition<D>>(
   definition: D,
-  options?: ParseEnvOptions,
+  options?: ParseEnvOptions<D>,
 ): ParsedEnv<D> {
   const source = options?.env ?? undefined;
   // First: in a browser, importing server code is the real problem, whatever else is wrong.
   if (source === undefined && isRealBrowser()) throw new EnvError([], 'browser');
   const vars = resolveAll(definition);
+  const checks = checkList(options?.checks);
   // after the definitions are checked, before the source is touched
   if (options?.skip === true) return skippedEnv(vars) as ParsedEnv<D>;
   const env = source ?? process.env;
   // own keys only: a plain object source must not yield toString, constructor or __proto__ from its prototype
   const items = vars.map((v) => ({ v, raw: Object.hasOwn(env, v.name) ? env[v.name] : undefined }));
-  return runVars(items) as ParsedEnv<D>;
+  return runVars(items, checks) as ParsedEnv<D>;
 }
 
 export default parseEnv;
@@ -51,6 +53,7 @@ export type {
   CheckedDefinition,
   EnumVar,
   Env,
+  EnvCheck,
   EnvDefinition,
   IntegerVar,
   JsonVar,

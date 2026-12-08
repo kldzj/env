@@ -5,6 +5,7 @@ import {
   type BuiltinVar,
   type CheckedDefinition,
   type EnumVar,
+  type EnvCheck,
   type EnvDefinition,
   type EnvIssue,
   type ListVar,
@@ -138,6 +139,21 @@ export type ParserDefault = [
   Expect<Equals<typeof parserDefault.START, Date>>,
   Expect<Equals<typeof parserDefault.UNDEFINED_DEFAULT, number | undefined>>,
 ];
+// so a default of another type is an error: the result's type would not show it
+// @ts-expect-error a string default for a parser that returns a Date
+parseEnv({ AT: { parser: (at: string) => new Date(at), default: 'now' } });
+// @ts-expect-error also when the parser's parameter is untyped
+parseEnv({ AT: { parser: (value) => new Date(value), default: 'now' } });
+// @ts-expect-error and for a function such as Number
+parseEnv({ COUNT: { parser: Number, default: '3' } });
+// @ts-expect-error and next to v1's ignored `type`
+parseEnv({ AT: { type: 'string', parser: (value) => new Date(value), default: 'now' } });
+// a parser whose return type includes the default's takes it
+const widened = parseEnv({
+  AT: { parser: (value): Date | 'now' => (value === 'now' ? 'now' : new Date(value)), default: 'now' },
+  COUNT: { parser: Number, default: 3 },
+});
+export type Widened = [Expect<Equals<typeof widened.AT, Date | 'now'>>, Expect<Equals<typeof widened.COUNT, number>>];
 
 // a definition annotated with the exported types is accepted
 const startVar: ParserVar<Date> = { parser: (value) => new Date(value) };
@@ -158,6 +174,10 @@ zomboid.SEARCH_CONCURRENCY = 1;
 parseEnv({ A: { type: 'nope' } });
 // @ts-expect-error an enum needs values
 parseEnv({ A: { type: 'enum' } });
+// @ts-expect-error at least one: an empty list throws at startup
+parseEnv({ A: { type: 'enum', values: [] } });
+// @ts-expect-error also with a default
+parseEnv({ A: { type: 'enum', values: [], optional: true } });
 // @ts-expect-error a default has the variable's type
 parseEnv({ A: { type: 'number', default: '15' } });
 // @ts-expect-error a parser takes the raw string
@@ -200,6 +220,10 @@ const wrapped = loadEnv({ MODE: { type: 'enum', values: ['a', 'b'], default: 'a'
 export type Wrapped = [Expect<Equals<typeof wrapped.MODE, 'a' | 'b'>>, Expect<Equals<typeof wrapped.N, number>>];
 // @ts-expect-error and keeps the check
 loadEnv({ MODE: { type: 'enum', values: ['a', 'b'], default: 'c' } });
+// @ts-expect-error and that an enum has values
+loadEnv({ MODE: { type: 'enum', values: [] } });
+// @ts-expect-error and that a parser's default has the parser's type
+loadEnv({ AT: { parser: (value) => new Date(value), default: 'now' } });
 
 // a schema owns its default and optionality, and is not combined with a type or a parser (a definition error at runtime)
 declare const port: StandardSchemaV1<string | undefined, number>;
@@ -425,3 +449,281 @@ parseEnv({ A: { type: 'string' } }, { skip: process.env.SKIP_ENV_CHECK });
 // EnvError and its issues
 export type Issues = Expect<Equals<EnvError['issues'], readonly EnvIssue[]>>;
 export type IssueShape = Expect<Equals<EnvIssue, { readonly name: string; readonly message: string }>>;
+
+// checks: rules across variables. The definition alone decides the result's type, and each check's `env` is that type.
+type LiveEnv = {
+  readonly NODE_ENV: 'development' | 'production' | 'test';
+  readonly PORT: number;
+  readonly SITE_URL: string | undefined;
+  readonly MAIL_PROVIDER: 'postmark' | 'ses' | undefined;
+  readonly START: Date;
+};
+const live = parseEnv(
+  {
+    NODE_ENV: { type: 'enum', values: ['development', 'production', 'test'], default: 'development' },
+    PORT: { type: 'port', default: 3000 },
+    SITE_URL: { type: 'url', optional: true },
+    MAIL_PROVIDER: { type: 'enum', values: ['postmark', 'ses'], optional: true },
+    // a parser with an untyped parameter, which TypeScript types in a second pass
+    START: { parser: (value) => new Date(value) },
+  },
+  {
+    checks: [
+      (env) => {
+        type Env = Expect<Equals<typeof env, LiveEnv>>;
+        return env.NODE_ENV === 'production' && !env.SITE_URL
+          ? { name: 'SITE_URL', message: 'is required in production' }
+          : undefined;
+      },
+      (env) => env.NODE_ENV === 'production' && !env.MAIL_PROVIDER && { name: 'MAIL_PROVIDER', message: 'is required in production' },
+      (env) => (env.PORT < 1024 ? [{ name: 'PORT', message: 'is a privileged port' }] : []),
+      (env) => {
+        if (env.START.getTime() > Date.now()) return { name: 'START', message: 'is in the future' };
+      },
+      () => null,
+      () => {},
+    ],
+  },
+);
+export type Live = Expect<Equals<typeof live, LiveEnv>>;
+
+// a definition kept in a variable: a check's env is ParsedEnv of it
+const checkedDefinition = {
+  NODE_ENV: { type: 'enum', values: ['development', 'production', 'test'], default: 'development' },
+  SITE_URL: { type: 'url', optional: true },
+} as const satisfies EnvDefinition;
+parseEnv(checkedDefinition, {
+  checks: [
+    (env) => {
+      type Env = Expect<Equals<typeof env, ParsedEnv<typeof checkedDefinition>>>;
+      return undefined;
+    },
+  ],
+});
+
+// EnvCheck names a check, for one written apart from the call: typed on the keys it reads, it fits any definition
+// that has them, in parseEnv and in ParseEnvOptions
+const needsSiteUrl: EnvCheck<{ readonly NODE_ENV: string; readonly SITE_URL: string | undefined }> = (env) =>
+  env.NODE_ENV === 'production' && !env.SITE_URL && { name: 'SITE_URL', message: 'is required in production' };
+const withSiteUrl = parseEnv(
+  { ...checkedDefinition, PORT: { type: 'port', default: 3000 } },
+  { checks: [needsSiteUrl], skip: skipFlag, env: process.env },
+);
+export type WithSiteUrl = Expect<Equals<typeof withSiteUrl.PORT, number>>;
+export const checkedOptions: ParseEnvOptions<typeof checkedDefinition> = { checks: [needsSiteUrl] };
+parseEnv(checkedDefinition, checkedOptions);
+// @ts-expect-error a check that reads a key the definition does not have
+parseEnv({ NODE_ENV: { type: 'string' } }, { checks: [needsSiteUrl] });
+type LiveName = 'NODE_ENV' | 'PORT' | 'SITE_URL' | 'MAIL_PROVIDER' | 'START';
+export type CheckType = [
+  Expect<Equals<Parameters<EnvCheck<LiveEnv>>, [env: LiveEnv]>>,
+  Expect<
+    Equals<ReturnType<EnvCheck<LiveEnv>>, EnvIssue<LiveName> | readonly EnvIssue<LiveName>[] | undefined | void | null | false>
+  >,
+  Expect<Equals<EnvIssue<'PORT'>, { readonly name: 'PORT'; readonly message: string }>>,
+];
+
+// a check's issue names a variable of the definition
+const required = ['SITE_URL', 'NODE_ENV'] as const;
+const alsoRequired: readonly ('SITE_URL' | 'PORT')[] = ['SITE_URL', 'PORT'];
+parseEnv(
+  { NODE_ENV: { type: 'string' }, SITE_URL: { type: 'url', optional: true }, PORT: { type: 'port', default: 3000 } },
+  {
+    checks: [
+      (env) => (env.NODE_ENV === 'production' && !env.SITE_URL ? { name: 'SITE_URL', message: 'is required' } : undefined),
+      (env) => env.NODE_ENV === 'production' && !env.SITE_URL && { name: 'SITE_URL', message: 'is required' },
+      () => [
+        { name: 'PORT', message: 'is privileged' },
+        { name: 'SITE_URL', message: 'is unset' },
+      ],
+      // names from a typed list, built in a loop
+      (env) => required.filter((name) => !env[name]).map((name) => ({ name, message: 'is required' })),
+      (env) => alsoRequired.filter((name) => !env[name]).map((name) => ({ name, message: 'is required' })),
+      // @ts-expect-error a name that is not a variable of the definition
+      () => ({ name: 'SITE_ULR', message: 'is required' }),
+      // @ts-expect-error in a ternary
+      (env) => (env.PORT < 1024 ? { name: 'PROT', message: 'is privileged' } : undefined),
+      // @ts-expect-error after &&
+      (env) => !env.SITE_URL && { name: 'SITE', message: 'is required' },
+      // @ts-expect-error in an array
+      () => [{ name: 'PORT', message: 'is privileged' }, { name: 'HOST', message: 'is unset' }],
+      // @ts-expect-error from an untyped list: a string could be any name
+      (env) => ['SITE_URL'].filter((name) => !name).map((name) => ({ name, message: 'is required' })),
+    ],
+  },
+);
+// a check without parameters that names a variable, next to a parser whose parameter is not annotated: the name does
+// not decide the definition's type, so the parser's `value` is still a string and its result keeps its type
+export const namedNextToParser = parseEnv(
+  { SHOUT: { parser: (value) => value.toUpperCase() }, AT: { parser: (value) => new Date(value), default: new Date(0) } },
+  { env: {}, checks: [() => ({ name: 'SHOUT', message: 'is loud' }), () => [{ name: 'AT', message: 'is late' }]] },
+);
+export type NamedNextToParser = Expect<Equals<typeof namedNextToParser, Readonly<{ SHOUT: string; AT: Date }>>>;
+// issues collected in an array, typed with the names (README, "Rules across variables")
+parseEnv(
+  { NODE_ENV: { type: 'string' }, SITE_URL: { type: 'url', optional: true }, MAIL_PROVIDER: { type: 'string', optional: true } },
+  {
+    checks: [
+      (env) => {
+        const issues: EnvIssue<keyof typeof env & string>[] = [];
+        if (!env.SITE_URL) issues.push({ name: 'SITE_URL', message: 'is required in production' });
+        if (!env.MAIL_PROVIDER) issues.push({ name: 'MAIL_PROVIDER', message: 'is required in production' });
+        return env.NODE_ENV === 'production' ? issues : undefined;
+      },
+      // @ts-expect-error an array of `EnvIssue` could hold any name
+      (env) => {
+        const issues: EnvIssue[] = [];
+        if (!env.SITE_URL) issues.push({ name: 'SITE_URL', message: 'is required in production' });
+        return issues;
+      },
+    ],
+  },
+);
+// a check typed on the variables it reads names one of them; one typed for any env names anything, but then it is
+// checked only at runtime, so passing it to parseEnv with a definition is an error
+const namesAnything: EnvCheck = () => ({ name: 'ANYTHING', message: 'is wrong' });
+const namesAVariable: EnvCheck<{ readonly NODE_ENV: string }> = (env) =>
+  env.NODE_ENV === 'test' && { name: 'NODE_ENV', message: 'is test' };
+// @ts-expect-error a name the check's env does not have
+export const namesAnother: EnvCheck<{ readonly NODE_ENV: string }> = () => ({ name: 'SITE_URL', message: 'is unset' });
+parseEnv({ NODE_ENV: { type: 'string' }, PORT: { type: 'port' } }, { checks: [namesAVariable] });
+// @ts-expect-error a check for any env may name anything
+parseEnv({ NODE_ENV: { type: 'string' } }, { checks: [namesAnything] });
+// v1's options type still fits any definition: a wrapper that passes it on compiles
+function loadWithOptions(options?: ParseEnvOptions) {
+  return parseEnv({ NODE_ENV: { type: 'string' } }, options);
+}
+export const withOptions = loadWithOptions({ env: {}, checks: [namesAnything] });
+
+// ParseEnvOptions without a type argument still takes checks on any definition
+export const anyChecks: ParseEnvOptions = { checks: [(env) => env.ANYTHING === undefined && undefined] };
+parseEnv({ A: { type: 'string' } }, anyChecks);
+export type DefaultOptions = Expect<Equals<ParseEnvOptions, ParseEnvOptions<EnvDefinition>>>;
+
+// a check whose parameter is annotated does not change what the definition infers
+const annotatedCheck = parseEnv({ PORT: { type: 'port' } }, { checks: [(env: { readonly PORT: number }) => undefined] });
+export type AnnotatedCheck = Expect<Equals<typeof annotatedCheck, { readonly PORT: number }>>;
+// @ts-expect-error an annotation the result does not satisfy
+parseEnv({ PORT: { type: 'port' } }, { checks: [(env: { readonly HOST: string }) => undefined] });
+
+// a generic wrapper passes its checks through
+function loadChecked<const D extends CheckedDefinition<D>>(definition: D, checks: readonly EnvCheck<ParsedEnv<D>>[]) {
+  return parseEnv(definition, { checks });
+}
+const loaded = loadChecked({ PORT: { type: 'port', default: 3000 } }, [(env) => env.PORT === 1 && { name: 'PORT', message: 'is 1' }]);
+export type Loaded = Expect<Equals<typeof loaded, { readonly PORT: number }>>;
+// @ts-expect-error and that its issues name the definition's variables
+loadChecked({ PORT: { type: 'port', default: 3000 } }, [() => ({ name: 'PROT', message: 'is 1' })]);
+// a generic wrapper adds a check of its own, named after a variable its constraint requires
+function loadWithSiteCheck<const D extends CheckedDefinition<D> & { readonly SITE_URL: VarDefinition }>(definition: D) {
+  return parseEnv(definition, {
+    env: {},
+    checks: [
+      () => ({ name: 'SITE_URL', message: 'is checked by the wrapper' }),
+      (env) => env.SITE_URL === undefined && { name: 'SITE_URL', message: 'is unset' },
+    ],
+  });
+}
+export function loadWithMisspeltCheck<const D extends CheckedDefinition<D> & { readonly SITE_URL: VarDefinition }>(
+  definition: D,
+) {
+  // @ts-expect-error a name its constraint does not require
+  return parseEnv(definition, { env: {}, checks: [() => ({ name: 'SITE_ULR', message: 'is checked by the wrapper' })] });
+}
+export const siteChecked = loadWithSiteCheck({ SITE_URL: { type: 'url' }, PORT: { type: 'port', default: 3000 } });
+export type SiteChecked = Expect<Equals<typeof siteChecked, { readonly SITE_URL: string; readonly PORT: number }>>;
+
+parseEnv(
+  { SITE_URL: { type: 'url', optional: true } },
+  {
+    checks: [
+      // @ts-expect-error misspelt key
+      (env) => !env.SITE_ULR && { name: 'SITE_URL', message: 'is required' },
+    ],
+  },
+);
+parseEnv(
+  { SITE_URL: { type: 'url', optional: true } },
+  {
+    checks: [
+      // @ts-expect-error a message, not an issue
+      () => 'SITE_URL is required',
+      // @ts-expect-error true is not "no problem"
+      () => true,
+      // @ts-expect-error an issue needs a message
+      () => ({ name: 'SITE_URL' }),
+      // @ts-expect-error a message is a string
+      () => ({ name: 'SITE_URL', message: 1 }),
+      // @ts-expect-error an array holds issues only
+      () => [{ name: 'SITE_URL', message: 'is required' }, undefined],
+      // @ts-expect-error checks are synchronous
+      async () => undefined,
+      // @ts-expect-error `env.SITE_URL && issue` can be '' (only false means no problem)
+      (env) => env.SITE_URL && { name: 'SITE_URL', message: 'is set' },
+    ],
+  },
+);
+// @ts-expect-error checks is a list
+parseEnv({ A: { type: 'string' } }, { checks: () => undefined });
+
+// the README's examples in "Rules across variables", as written there
+export const readmeChecks = parseEnv(
+  {
+    NODE_ENV: { type: 'enum', values: ['development', 'production', 'test'], default: 'development' },
+    PORT: { type: 'port', default: 3000 },
+    SITE_URL: { type: 'url', optional: true },
+    MAIL_PROVIDER: { type: 'enum', values: ['postmark', 'ses'], optional: true },
+  },
+  {
+    checks: [
+      (env) =>
+        env.NODE_ENV === 'production' && !env.SITE_URL && { name: 'SITE_URL', message: 'is required in production' },
+      (env) =>
+        env.NODE_ENV === 'production' &&
+        !env.MAIL_PROVIDER && { name: 'MAIL_PROVIDER', message: 'is required in production' },
+    ],
+  },
+);
+{
+  const requiredInProduction = ['SITE_URL', 'MAIL_PROVIDER'] as const;
+
+  parseEnv(
+    {
+      NODE_ENV: { type: 'enum', values: ['development', 'production', 'test'], default: 'development' },
+      PORT: { type: 'port', default: 3000 },
+      SITE_URL: { type: 'url', optional: true },
+      MAIL_PROVIDER: { type: 'enum', values: ['postmark', 'ses'], optional: true },
+    },
+    {
+      checks: [
+        (env) =>
+          env.NODE_ENV === 'production' &&
+          requiredInProduction.filter((name) => !env[name]).map((name) => ({ name, message: 'is required in production' })),
+      ],
+    },
+  );
+}
+{
+  const needsSiteUrl: EnvCheck<{ readonly NODE_ENV: string; readonly SITE_URL: string | undefined }> = (env) =>
+    env.NODE_ENV === 'production' && !env.SITE_URL && { name: 'SITE_URL', message: 'is required in production' };
+
+  const env = parseEnv(
+    {
+      NODE_ENV: { type: 'string', default: 'development' },
+      SITE_URL: { type: 'url', optional: true },
+    },
+    { checks: [needsSiteUrl] },
+  );
+  type ReadmeEnv = Expect<Equals<typeof env, { readonly NODE_ENV: string; readonly SITE_URL: string | undefined }>>;
+
+  // in the same call as a check written apart, a parser's parameter is annotated
+  const withParser = parseEnv(
+    {
+      NODE_ENV: { type: 'string', default: 'development' },
+      SITE_URL: { type: 'url', optional: true },
+      LAUNCH_DATE: { parser: (value: string) => new Date(value) },
+    },
+    { checks: [needsSiteUrl] },
+  );
+  type ReadmeWithParser = Expect<Equals<typeof withParser.LAUNCH_DATE, Date>>;
+}

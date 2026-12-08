@@ -1,3 +1,4 @@
+import type { EnvIssue } from './errors';
 import type { StandardSchemaV1 } from './standard-schema';
 
 /** Fields every built-in type has. */
@@ -40,7 +41,7 @@ export interface UrlVar extends BuiltinFields<string> {
   type: 'url';
 }
 
-/** One of `values`, matched exactly (case-sensitive). */
+/** One of `values`, matched exactly (case-sensitive). A definition needs at least one value. */
 export interface EnumVar<V extends readonly string[] = readonly string[]> extends BuiltinFields<V[number]> {
   type: 'enum';
   values: V;
@@ -166,6 +167,12 @@ interface BuiltinVars {
 }
 
 /**
+ * What `E`'s parser returns, so that its `default`, which is returned as given, must be of that type; `unknown` when the
+ * parser is not a function (the error then names the parser's signature).
+ */
+type ParserOutput<E> = E extends { parser: (value: string, definition: never) => infer T } ? T : unknown;
+
+/**
  * `SchemaVar` as a definition is checked against it: `parser` may be there too, as `undefined` (the runtime treats an
  * `undefined` key as absent). `SchemaVar` itself leaves `parser` out, so that in the `VarDefinition` union only
  * `ParserVar` has it, and an error about a parser compares it with `ParserVar`.
@@ -226,9 +233,11 @@ export type RouteVar<E> = '~standard' extends keyof E
   : 'schema' extends PresentKey<E>
     ? CheckedSchemaVar
     : 'parser' extends PresentKey<E>
-      ? ParserVar
+      ? ParserVar<ParserOutput<E>>
       : E extends { type: 'enum'; values: infer V extends readonly string[] }
-        ? EnumVar<V>
+        ? V extends readonly []
+          ? EnumVar<readonly [string, ...string[]]> // `values: []`, which the runtime rejects: the error says one is needed
+          : EnumVar<V>
         : E extends { type: infer T extends keyof BuiltinVars }
           ? BuiltinVars[T]
           : 'type' extends PresentKey<E>
@@ -297,10 +306,36 @@ export type CheckedDefinition<D> = unknown extends D
   ? { readonly [name: string]: VarDefinitionShape }
   : { readonly [K in keyof D]: D[K] extends infer E ? CheckedVar<E> : never };
 
+/** `T`, but TypeScript infers nothing from it (`NoInfer`, which needs TypeScript 5.4). */
+export type NoInference<T> = [T][T extends unknown ? 0 : never];
+
 /** What `parseEnv` returns: one readonly key per defined variable. */
 export type ParsedEnv<D extends EnvDefinition> = { readonly [K in keyof D]: VarOutput<D[K]> };
 
-export interface ParseEnvOptions {
+/**
+ * A rule across variables, for `options.checks` of `parseEnv` and `parsePublicEnv`. It gets `env`, the parsed
+ * variables, typed as the result (`EnvCheck<ParsedEnv<typeof definition>>`, or any type the result fits, such as
+ * `EnvCheck<{ readonly NODE_ENV: string }>` for a check that reads only `NODE_ENV`). It returns each problem it finds
+ * as an issue (`{ name, message }`) named `N`, by default one of the variables in `E`, or a list of them, and
+ * `undefined`, `null` or `false` when the rule holds, which allows `cond && issue` (an `Error` is not an issue: throw
+ * it). Without a type argument, `E` lists no variable, so any name compiles, and such a check fits no definition that
+ * lists its own. It must be synchronous, read `env` only while it runs, and must not change the objects in `env`, such
+ * as a `json` value or a list: they are the result's own.
+ */
+// the result is written out, not an alias, so that a type error shows `EnvIssue<…>` and the names it takes
+export type EnvCheck<E = { readonly [name: string]: unknown }, N extends string = keyof E & string> = (
+  env: E,
+) => EnvIssue<N> | readonly EnvIssue<N>[] | undefined | void | null | false;
+
+/**
+ * The names a check's issues take in the options for `E` (a definition, or its result): its variables, or any name
+ * when `E` lists none (the options of no particular definition, such as v1's `ParseEnvOptions`, so that they still
+ * fit every definition; the runtime checks the names). `keyof E & string`, not `Extract<keyof E, string>`: inside a
+ * generic function, a name its constraint requires is then one of the names.
+ */
+export type IssueName<E> = string extends keyof E ? any : keyof E & string;
+
+export interface ParseEnvOptions<D extends EnvDefinition = EnvDefinition> {
   /** Where to read the variables from. Default: `process.env`. Passing it also skips the browser check. */
   env?: { readonly [name: string]: string | undefined };
   /** @deprecated Has no effect: invalid numbers always throw. */
@@ -311,4 +346,18 @@ export interface ParseEnvOptions {
    * there, and reading one throws an `EnvError` that says checking was skipped. Never set it when the app runs.
    */
   skip?: boolean;
+  /**
+   * Rules across variables, such as "production needs `SITE_URL`". They run after every variable is read, also when
+   * some are invalid, and their issues join the variables' issues in the one `EnvError`. Each issue is named after the
+   * variable to fix, one of the definition's: another name does not compile, and at runtime it is a `TypeError` that
+   * names the check. A check that reads an invalid variable stops there and adds nothing, since that variable's own
+   * problem is reported. In the messages of their issues, the value of a `secret` variable is masked as `***` whatever
+   * its length (so a very short one garbles the message), and so is every string and number of 6 characters or more
+   * inside its parsed value, and every key there of 6 or more that looks like a token: it has a digit, or 20
+   * characters or more. A word-like key (`production`) is not masked. An error that a check throws is not masked. No
+   * check runs with `skip`.
+   */
+  // the names are NoInference: a name such as `'PORT'` would otherwise make D a `{ PORT: … }` of its own while the
+  // definition's parsers with untyped parameters still wait for D, and their parameter would be `any`
+  checks?: readonly EnvCheck<ParsedEnv<D>, IssueName<NoInference<D>>>[];
 }

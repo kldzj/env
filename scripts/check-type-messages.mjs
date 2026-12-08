@@ -1,12 +1,16 @@
 // Checks that common mistakes in a definition get a TypeScript error that names the real problem: the Standard Schema
 // that a `schema` must be (`~standard`, `StandardSchemaV1`), the signature a `parser` must have
 // (`(value: string, …)`), or, for something that is no definition at all (a parsePublicEnv line pasted into
-// parseEnv), `VarDefinition`; never "is not assignable to type 'undefined'" or "… type 'never'". Run by
-// `yarn test:types`, after `yarn build` (the fixtures import the built package), with the project's own TypeScript.
+// parseEnv), `VarDefinition`; never "is not assignable to type 'undefined'" or "… type 'never'". Mistakes in a check
+// (`options.checks`) get one that names what a check returns (`EnvIssue`) or the variable it reads that the
+// definition does not have. Run by `yarn test:types`, after `yarn build` (the fixtures import the built package), with
+// the project's own TypeScript.
 //
 // Each fixture in test-types/messages/ holds one mistake. The `// expect: <text>` comments right above a line say that
 // exactly one error is reported on that line and that its message, with the lines that explain it, contains each
-// <text>. A fixture has no other errors. The texts are what this TypeScript prints; a new TypeScript may word them
+// <text>. A fixture has no other errors. A mistake whose message can only name the types involved (a parser's default
+// of another type than the parser returns: "Type 'string' is not assignable to type 'Date'") says so with a
+// `// names the problem: <text>` comment, which counts as naming the problem for that fixture only. The texts are what this TypeScript prints; a new TypeScript may word them
 // differently, and then they are updated here (as long as they still name the problem).
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -16,8 +20,17 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const project = join('test-types', 'messages');
-// What a message must name: the schema's interface, the parser's signature, or the definition union.
-const NAMES_THE_PROBLEM = ['~standard', 'StandardSchemaV1', '(value: string', "type 'VarDefinition'"];
+// What a message must name: the schema's interface, the parser's signature, or the definition union; an enum's values,
+// at least one; for a check, the issue it returns, or the key it reads.
+const NAMES_THE_PROBLEM = [
+  '~standard',
+  'StandardSchemaV1',
+  '(value: string',
+  "type 'VarDefinition'",
+  'readonly [string, ...string[]]',
+  'EnvIssue',
+  'does not exist on type',
+];
 // What it must not say: a `never` key of another kind of definition was compared instead, or the keys of something
 // that is no definition (an array's `0`, `1`) were checked one by one as unknown keys.
 const WRONG_KIND = ["not assignable to type 'undefined'", "not assignable to type 'never'"];
@@ -81,7 +94,9 @@ if (fixtures.length === 0) failures.push(`no fixtures in ${project}`);
 
 for (const name of fixtures) {
   const path = `${project.replaceAll('\\', '/')}/${name}`;
-  const expected = expectations(readFileSync(join(root, project, name), 'utf8'));
+  const source = readFileSync(join(root, project, name), 'utf8');
+  const expected = expectations(source);
+  const ownNames = [...source.matchAll(/^\s*\/\/ names the problem: (.+)$/gm)].map((match) => match[1]);
   const found = diagnostics.filter((d) => d.file === path);
   const problems = [];
   if (expected.size === 0) problems.push('it has no `// expect:` comment');
@@ -95,8 +110,10 @@ for (const name of fixtures) {
     for (const text of texts) {
       if (!diagnostic.text.includes(text)) problems.push(`the error on line ${line} does not contain: ${text}`);
     }
-    if (!NAMES_THE_PROBLEM.some((name) => diagnostic.text.includes(name))) {
-      problems.push(`the error on line ${line} names neither the schema, the parser's signature nor VarDefinition`);
+    if (![...NAMES_THE_PROBLEM, ...ownNames].some((name) => diagnostic.text.includes(name))) {
+      problems.push(
+        `the error on line ${line} names neither the schema, the parser's signature, VarDefinition, an enum's values, EnvIssue nor a key`,
+      );
     }
     for (const wrong of WRONG_KIND) {
       if (diagnostic.text.includes(wrong)) problems.push(`the error on line ${line} says: ${wrong}`);
