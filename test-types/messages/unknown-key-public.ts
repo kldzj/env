@@ -8,7 +8,11 @@ parsePublicEnv(
   },
   { env: {} },
 );
-parsePublicEnv({
+const env = parsePublicEnv({
+  REQUIRED: ['x', { type: 'string', optional: false }],
+  DEFAULTED: [undefined, { type: 'port', optional: true, default: 3000 }],
   // expect: Type 'true' is not assignable to type '"optinal is not an option of this variable"'.
   NEXT_PUBLIC_NAME: [process.env.NEXT_PUBLIC_NAME, { type: 'string', optinal: true }],
 });
+env.REQUIRED.toUpperCase();
+env.DEFAULTED.toFixed();

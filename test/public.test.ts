@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import * as z from 'zod';
 import { parsePublicEnv, EnvError as PublicEnvError } from '../src/public';
-import { EnvError } from '../src/index';
+import { EnvError, parseEnv } from '../src/index';
 import { envError, runNode } from './helpers';
 
 const MISMATCH = 'is given a different value than process.env.NAME — check that the line reads [process.env.NAME, …]';
@@ -26,6 +26,18 @@ afterEach(() => {
 });
 
 describe('parsePublicEnv', () => {
+  test('a conditional optional flag works the same on the server and in public definitions', () => {
+    function definition(optional: boolean) {
+      const port = { type: 'port', ...(optional ? { optional: true } : {}) } as const;
+      return { PORT: port, FALLBACK: { ...port, default: 8080 } };
+    }
+    const expected = { PORT: undefined, FALLBACK: 8080 };
+    assert.deepEqual(parseEnv(definition(true), { env: {} }), expected);
+    assert.deepEqual(parsePublicEnv(definition(true), { env: {} }), expected);
+    assert.throws(() => parseEnv(definition(false), { env: {} }), EnvError);
+    assert.throws(() => parsePublicEnv(definition(false), { env: {} }), EnvError);
+  });
+
   test('reads a tuple value with a built-in type and with zod', () => {
     const env = parsePublicEnv({
       SITE: ['https://x.dev', { type: 'url' }],

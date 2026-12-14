@@ -1,4 +1,4 @@
-// Compiled by `yarn test:types`, never run. Schemas from each supported library go through parseEnv's definition type.
+// Compiled by `pnpm test:types`, never run. Schemas from each supported library go through parseEnv's definition type.
 import { parseEnv, type EnvDefinition, type VarDefinition } from '@kldzj/env';
 import * as z from 'zod';
 import { z as z3 } from 'zod3';

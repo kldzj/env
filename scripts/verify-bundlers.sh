@@ -3,7 +3,7 @@
 # Chromium, the public mismatch check under `next dev`, parseEnv's `skip` option in a `next build` without the
 # server's environment, the README's "Next.js: stop at startup" recipe under `next start` (instrumentation hook,
 # `onError: 'exit'`), and its Vite recipe that fails `vite build` (loadEnv in vite.config.ts). Manual check, not part
-# of CI. Needs Node, npm and the Playwright Chromium in
+# of CI. Needs Node, pnpm, npm and the Playwright Chromium in
 # ~/.cache/ms-playwright (nothing is downloaded: the script fails if the matching browser is missing).
 #
 #   bash scripts/verify-bundlers.sh
@@ -94,7 +94,7 @@ if [[ -n "${VERIFY_BUNDLERS_CAPPED:-}" ]]; then
 fi
 
 log "Build and pack @kldzj/env"
-(cd "$ROOT" && npm run build --silent)
+(cd "$ROOT" && pnpm --reporter=silent run build)
 TARBALL="$(cd "$ROOT" && npm pack --silent --pack-destination "$SCRATCH" | tail -n1)"
 TARBALL="$SCRATCH/$TARBALL"
 echo "packed $TARBALL"

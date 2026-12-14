@@ -28,19 +28,16 @@ validator ([requirements](#requirements))
 - [Building without the variables (`next build`)](#building-without-the-variables-next-build)
 - [Errors and secrets](#errors-and-secrets)
 - [.env files](#env-files)
-- [Migrating from v1](#migrating-from-v1)
 - [Migrating from t3-env](#migrating-from-t3-env)
 - [API](#api)
 
 ## Install
 
-2.0.0 is a release candidate, published under the `next` tag (stable 2.0.0 will drop the `@next`):
-
 ```sh
-npm install @kldzj/env@next
-pnpm add @kldzj/env@next
-yarn add @kldzj/env@next
-bun add @kldzj/env@next
+npm install @kldzj/env
+pnpm add @kldzj/env
+yarn add @kldzj/env
+bun add @kldzj/env
 ```
 
 Schema libraries are optional: install zod, valibot or arktype yourself if you use them.
@@ -89,7 +86,7 @@ The examples are TypeScript, written as ES modules. For JavaScript, drop the typ
 | `url` | a URL with a scheme and `//`, such as `https://example.com` or `postgres://db/app`, and no whitespace inside; http and https need a host. Not `localhost:3000`. `protocols` limits the schemes ([below](#urls)) | `string`, as given |
 | `enum` | one of `values`, matched exactly (case-sensitive); `values: []` is a type error | the union of `values` |
 | `list` | a comma-separated list; items are trimmed and empty items dropped. `separator` changes the comma, and `item` checks each item ([below](#lists)) | `string[]`, or a list of the item's type |
-| `array` | v1's name for `list` | as `list` |
+| `array` | alias for `list` | as `list` |
 | `json` | anything `JSON.parse` accepts | `unknown` |
 
 Every built-in type also takes:
@@ -162,10 +159,10 @@ A value without `scheme://` reads `is not a URL: it needs a scheme and //, as in
 host, such as `https://` or `https://:8443/`, reads `is not a URL: http and https need a host` (likewise
 `ws and wss need a host` and `ftp needs a host`).
 
-`url` takes one host. A connection string that lists several, such as `mongodb://db1:27017,db2:27017/app`, reads
-`is not a valid URL: it lists more than one host`. Give such a string, or libpq's socket form
-`postgresql://user@/db?host=/var/run/postgresql`, `type: 'string'` or a [schema](#schemas-and-parsers) that checks
-it.
+The URL parser reads `mongodb://db1,db2/app` as one host, `db1,db2`. Give each host a port, as in
+`mongodb://db1:27017,db2:27017/app`, and you get `is not a valid URL: it lists more than one host`.
+For connection strings with several hosts or a Unix socket (`postgresql://user@/db?host=/var/run/postgresql`),
+use `type: 'string'` or a [schema](#schemas-and-parsers) that checks your database's format.
 
 ### Lists
 
@@ -261,9 +258,9 @@ export const env = parseEnv({
 
 `optional: true` makes it `Date | undefined`; with `secret: true` the problem reads `is invalid: ` and the thrown
 message with the value masked ([secrets](#secrets)), so don't put the value in that message. A `default`
-is used as given for an unset or empty value, without calling the parser (as in v1), so it must have the parser's
-result type, such as `default: new Date(0)`: `default: 'now'` is a type error here. A `type` next to a `parser`,
-which v1 accepted, still compiles and is ignored: the parser decides the type.
+is used as given for an unset or empty value, without calling the parser. It must have the parser's result type,
+so `default: new Date(0)` works here and `default: 'now'` is a type error. If you also specify a `type`, the
+parser takes precedence.
 
 ## Rules across variables
 
@@ -436,6 +433,9 @@ export const publicEnv = parsePublicEnv(
   { env: import.meta.env },
 );
 ```
+
+This also works with Vite's `strictImportMetaEnv`. You can pass `import.meta.env` directly even if your
+`ImportMetaEnv` interface only lists the variables you use.
 
 Plain definitions and `[value, definition]` entries can be mixed. Without `env`, a plain definition is a type error
 at that entry, `… is not assignable to type '"pass its value: [process.env.VITE_API_URL, …], or pass options.env
@@ -821,35 +821,6 @@ Either way, variables already set in the environment win over the file. `--env-f
 later) ignores a missing file. Next.js and Vite load `.env` files themselves (in Next.js, `next build` too:
 [building without the variables](#building-without-the-variables-next-build)).
 
-## Migrating from v1
-
-v2 keeps v1's API: `parseEnv(definition, options)`, `type`, `optional`, `default` (with or without `optional: true`),
-`parser` (still called as `parser(value, definition)`), the `env` option and the `ParsedEnv` and `ParseEnvOptions`
-types. Correct v1 definitions still type-check, including a `type` next to a `parser`
-(`{ type: 'string', parser: (value) => new Date(value) }`): the parser decides the type, and `type` is ignored, as in
-v1. What changes:
-
-| v1 | v2 |
-|---|---|
-| no minimum Node.js version; TypeScript 4 | Node.js 22 or later; TypeScript 5.0 or later |
-| `number`: `'abc'` became `NaN`, `'0x10'` `16`, `' '` `0` | decimal numbers only: `'abc'`, `'0x10'` and `' '` throw |
-| `boolean`: `'1'` and `'true'` were `true`, anything else `false` | `true/false`, `1/0`, `yes/no`, `on/off` in any case; anything else throws |
-| an empty value (`FOO=`) became `''`, `0`, `false` or `['']`, and was passed to `parser` | it counts as unset: the `default`, `undefined` if optional, else `is missing` |
-| `array`: `'a, b'` became `['a', ' b']` | items are trimmed and empty items dropped: `['a', 'b']` |
-| a plain `Error` for the first missing variable; a parser's error thrown as it was | one `EnvError` listing every problem, including what parsers throw |
-| `throwOnNaN: true` to reject `NaN` | always on; the option is accepted and ignored |
-| `defaultParser` | removed: give the variable a `parser` or a schema |
-| a key that the definition's kind does not have, such as a misspelt `secrte: true`, was ignored | a type error at that key (at runtime it is still ignored) |
-| a parser's `default` of another type, such as `{ parser: (value) => new Date(value), default: 'now' }`, compiled and was typed as the parser's result (here `Date`), though it is returned as given | a type error: make the default the parser's type, or widen the parser's return type |
-| an optional variable without a value was left out of the result | it is there, as `undefined` |
-| a plain object | frozen, with `readonly` keys in its type |
-| deep imports such as `@kldzj/env/dist/parser` | only `@kldzj/env`, `@kldzj/env/public` and `@kldzj/env/package.json`; anything else fails with `ERR_PACKAGE_PATH_NOT_EXPORTED` |
-| ran in browser code | `parseEnv` throws there unless `options.env` is passed ([why](#server-variables-stay-on-the-server)) |
-| `Env`; values of a definition annotated `: Env` typed `any` | `Env` is a deprecated alias of `EnvDefinition`; such values are `unknown` (use [`as const satisfies`](#definitions-in-variables-and-wrappers) instead) |
-| a wrapper `function load<E extends Env>(definition: E) { return parseEnv(definition); }` | `<const D extends CheckedDefinition<D>>(definition: D)`; one that merges definitions needs a cast ([wrappers](#definitions-in-variables-and-wrappers)) |
-
-The changes are listed in full in the [changelog](CHANGELOG.md).
-
 ## Migrating from t3-env
 
 [t3-env](https://env.t3.gg)'s `createEnv` puts server and client variables in one `env` object that works on both
@@ -1060,8 +1031,8 @@ Each key of `definition` is a variable's name, and its value one of:
 | `{ parser: (value: string, definition) => T, default?, optional?, secret? }` | `T`, or `T \| undefined` with `optional: true` and no `default`. A `default` must be a `T`: it is returned as given, not passed through the parser |
 
 A key that the definition's kind does not have, such as a misspelt `secrte`, is a type error at that key
-(`secrte is not an option of this variable`); at runtime it is ignored, as in v1. A bare schema is not checked for
-extra keys: it carries its own properties.
+(`secrte is not an option of this variable`). At runtime, unknown keys are ignored. A bare schema can have
+extra keys of its own.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
@@ -1083,7 +1054,7 @@ explicitly with plain definitions, give `options.env`'s type too:
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `env` | `{ [name: string]: unknown }` | none | where plain definitions read their values (Vite: `import.meta.env`). Without it, every entry is `[value, definition]`, and a plain definition is a type error |
+| `env` | object with named properties | none | where plain definitions read their values (Vite: `import.meta.env`). Without it, every entry is `[value, definition]`, and a plain definition is a type error |
 | `checks` | `EnvCheck[]` | none | rules across variables, as in `parseEnv` ([rules across variables](#rules-across-variables)) |
 
 ### `EnvError`
@@ -1101,9 +1072,12 @@ with its name.
 
 `parseEnv` reads the literal types of a definition written in the call. For a definition kept in a variable, use
 `as const satisfies EnvDefinition` (for one variable's definition, `as const satisfies StringVar`, `PortVar`, …): it
-checks the definition and keeps those types. Without `as const`, an enum's `values` widen to `string`. A type
-annotation loses them: with `const definition: EnvDefinition = …`, every value is `unknown`, and
-`const name: StringVar = { type: 'string', optional: true }` drops the `| undefined`.
+checks the definition and keeps those types. Without `as const`, an enum's `values` widen to `string`.
+
+With `const definition: EnvDefinition = …`, every value is `unknown`. A narrower annotation can still lose
+information. For example, `const name: StringVar = { type: 'string' }` gives you `string | undefined` because
+`StringVar` allows `optional: true`. Write `const name = { type: 'string' } satisfies StringVar` to get `string`.
+If you spread in `optional: true` conditionally, the result includes `undefined` unless you give a definite default.
 
 `parseEnv` also checks that an enum has values and that its `default` is one of them, that a parser's `default` has
 the parser's type, and that no definition has a key its kind does not have. A generic function that passes its
@@ -1147,11 +1121,12 @@ From `@kldzj/env`:
   object type with only the variables it reads; its issues are named `N`, by default one of `E`'s keys.
 - `EnvIssue<N>` (`{ name, message }`, with a `name` of type `N`, `string` by default) and `StandardSchemaV1` (the
   Standard Schema interface).
-- `Env`: deprecated, v1's name for `EnvDefinition`.
+- `Env`: deprecated alias for `EnvDefinition`.
 
 From `@kldzj/env/public`: `PublicEnvDefinition`, `PublicEntry` (one entry), `PublicVarDefinition`,
-`ParsedPublicEnv<D>`, `ParsePublicEnvOptions<D>` and `CheckedPublicDefinition<D>`, the counterparts of the above, and
-`EnvCheck`, `EnvIssue` and `StandardSchemaV1`.
+`ParsedPublicEnv<D>`, `ParsePublicEnvOptions<D, S>` and `CheckedPublicDefinition<D, S>`, the counterparts of the above,
+and `EnvCheck`, `EnvIssue` and `StandardSchemaV1`. The optional second type argument `S` is the type of `options.env`,
+for example `ImportMetaEnv`. It defaults to `{ readonly [name: string]: unknown }`.
 
 ### Requirements
 

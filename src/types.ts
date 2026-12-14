@@ -168,11 +168,14 @@ interface BuiltinOutputs {
   json: unknown;
 }
 
-/** `undefined` when an unset variable can come out as `undefined`: optional without a default (or a default of `undefined`). */
+/**
+ * A definite default wins. Otherwise a conditional spread can give us `optional?: true` or `optional?: boolean`:
+ * the key may be absent, but its value when present can still make an unset variable come out as `undefined`.
+ */
 type Unset<V> = V extends { default: infer D }
   ? Extract<D, undefined>
-  : V extends { optional: infer O }
-    ? true extends O
+  : 'optional' extends keyof V
+    ? true extends V['optional']
       ? undefined
       : never
     : never;
@@ -393,6 +396,20 @@ export type NoUnknownKeys<E, R, Of extends string = 'this variable'> = [Exclude<
   : R & { readonly [K in Exclude<PresentKey<E>, KeysOf<R>>]: `${K & (string | number)} is not an option of ${Of}` };
 
 /**
+ * When a sibling has a mistake TypeScript falls back to the checked interfaces for the whole definition.
+ * Preserve what kept other values defined. Keep the type's own default check by allowing any
+ * non-undefined value here, so a bad default still gets an error at that key. Schema wrappers
+ * have their own checks for both keys.
+ */
+export type CheckedOptional<E> = 'schema' extends PresentKey<E>
+  ? unknown
+  : 'optional' extends keyof E
+    ? E extends { default: infer D }
+      ? { default: D | {} | null }
+      : { optional?: E['optional'] | (E['optional'] extends false | undefined ? false : boolean) }
+    : { optional?: never };
+
+/**
  * What one variable's definition `E` is checked against: the interface its keys choose ({@link RouteVar}), without
  * other keys. A Standard Schema is exempt from the key check: it carries its own properties, and so is an array (a
  * `[value, definition]` line of parsePublicEnv pasted into parseEnv), so the error names `VarDefinition` instead of
@@ -405,7 +422,7 @@ type CheckedVar<E> = E extends unknown
     : E extends readonly unknown[]
       ? RouteVar<E>
       : E extends object
-        ? NoUnknownKeys<E, RouteVar<E>>
+        ? NoUnknownKeys<E, RouteVar<E>> & CheckedOptional<E>
         : RouteVar<E>
   : never;
 

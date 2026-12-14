@@ -14,7 +14,7 @@
     "arktype",
     "typescript"
   ],
-  "version": "2.0.0-rc.3",
+  "version": "2.0.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -48,18 +48,19 @@
     "email": "npm@kldzj.dev",
     "url": "https://github.com/kldzj"
   },
-  "homepage": "https://github.com/kldzj/env",
+  "homepage": "https://env.kldzj.dev/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kldzj/env.git"
   },
   "bugs": "https://github.com/kldzj/env/issues",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
-    "pretest": "node -e \"require('fs').rmSync('build',{recursive:true,force:true})\" && tsc -p tsconfig.test.json",
+    "pretest": "node -e \"for (const d of ['dist','build']) require('fs').rmSync(d,{recursive:true,force:true})\" && tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "test": "node --test --enable-source-maps --test-concurrency=4 --test-timeout=30000 \"build/test/**/*.test.js\"",
     "test:types": "tsc -p test-types && node scripts/check-type-messages.mjs",
-    "prepublishOnly": "yarn build && yarn test"
+    "prepublishOnly": "pnpm build && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

@@ -3,6 +3,7 @@ import { checkList, resolveAll, resolveVar, runVars, type ResolvedVar } from './
 import { hasWindow } from './runtime';
 import type {
   BuiltinVar,
+  CheckedOptional,
   CheckedSchema,
   EnvCheck,
   IssueName,
@@ -48,6 +49,12 @@ type DefinitionOf<E> = E extends readonly [unknown, infer V] ? V : E;
 
 /** Where plain definitions read their values: `options.env`. */
 type PublicSource = { readonly [name: string]: unknown };
+
+// Keep the indexed case explicit so a wrapper can pass a generic S extends Record<string, unknown>.
+// A named interface such as Vite's strict ImportMetaEnv has no index signature. Accept it too.
+type NonSource = Iterable<unknown> | PromiseLike<unknown> | ((...args: never[]) => unknown);
+// Check the whole union. Filtering out a promise can leave an all-optional object it also matches.
+type SourceOf<S> = S & (PublicSource | ([Extract<S, NonSource>] extends [never] ? S : never));
 
 /**
  * `PublicEnvDefinition`, plus what `parseEnv` checks beyond the definition's own types (see `CheckedDefinition`): a
@@ -95,7 +102,7 @@ type CheckedPublicVar<V> = V extends unknown
   ? RouteVar<V> extends StandardSchemaV1
     ? CheckedSchema<V>
     : V extends object
-      ? NoUnknownKeys<V, PublicVar<RouteVar<V>, 'checked'>>
+      ? NoUnknownKeys<V, PublicVar<RouteVar<V>, 'checked'>> & CheckedOptional<V>
       : PublicVar<RouteVar<V>>
   : never;
 
@@ -118,9 +125,12 @@ export type ParsedPublicEnv<D extends PublicEnvDefinition> = {
   readonly [K in keyof D]: VarOutput<DefinitionOf<D[K]>>;
 };
 
-export interface ParsePublicEnvOptions<D extends PublicEnvDefinition = PublicEnvDefinition> {
+export interface ParsePublicEnvOptions<
+  D extends PublicEnvDefinition = PublicEnvDefinition,
+  S extends object | undefined = PublicSource,
+> {
   /** Where plain definitions read their values from, by name (Vite: `import.meta.env`). */
-  env?: { readonly [name: string]: unknown };
+  env?: SourceOf<S>;
   /**
    * Rules across variables, as in `parseEnv`: they run after every variable is read, also when some are invalid, and
    * their issues join the variables' issues in the one `EnvError`. Each issue is named after the variable to fix, one
@@ -160,13 +170,14 @@ function serverValue(name: string): string | undefined {
  * plain definitions, give the type of `options.env` too: `parsePublicEnv<typeof definition, typeof env>(definition,
  * { env })`.
  */
-// S, the type of options.env, is inferred from the call (`undefined` when there is none), so that a plain definition
-// without it is a type error. One signature, not an overload for a call that gives only D: TypeScript 5 reports any
+// The direct `env?: S` infers the full source union before SourceOf checks its members. S defaults to
+// `undefined` when there is no source, so a plain definition without it is a type error.
+// One signature, not an overload for a call that gives only D: TypeScript 5 reports any
 // mistake in a call to overloads as "No overload matches this call", at the call, with every signature written out.
 export function parsePublicEnv<
   const D extends CheckedPublicDefinition<D, S>,
-  S extends PublicSource | undefined = undefined,
->(definition: D, options?: ParsePublicEnvOptions<D> & { env?: S }): ParsedPublicEnv<D> {
+  S extends object | undefined = undefined,
+>(definition: D, options?: ParsePublicEnvOptions<D, S> & { env?: S }): ParsedPublicEnv<D> {
   const source = options?.env ?? undefined;
   const given = new Map<string, { raw: unknown; tuple: boolean }>();
   const resolve = (name: string, entry: unknown): ResolvedVar => {
@@ -180,7 +191,8 @@ export function parsePublicEnv<
       throw new TypeError(`pass its value: [process.env.${name}, …], or pass options.env`);
     } else {
       // own keys only: a plain object source must not yield toString, constructor or __proto__ from its prototype
-      raw = Object.hasOwn(source, name) ? source[name] : undefined;
+      // Vite's strict ImportMetaEnv has named properties only, without a string index signature.
+      raw = Object.hasOwn(source, name) ? (source as PublicSource)[name] : undefined;
     }
     if (isSecret(def)) throw new TypeError('public variables cannot be secret');
     const v = resolveVar(name, def);

@@ -3,7 +3,7 @@
 // (`(value: string, …)`), or, for something that is no definition at all (a parsePublicEnv line pasted into
 // parseEnv), `VarDefinition`; never "is not assignable to type 'undefined'" or "… type 'never'". Mistakes in a check
 // (`options.checks`) get one that names what a check returns (`EnvIssue`) or the variable it reads that the
-// definition does not have. Run by `yarn test:types`, after `yarn build` (the fixtures import the built package), with
+// definition does not have. Run by `pnpm test:types`, after `pnpm build` (the fixtures import the built package), with
 // the project's own TypeScript.
 //
 // Each fixture in test-types/messages/ holds one mistake. The `// expect: <text>` comments right above a line say that

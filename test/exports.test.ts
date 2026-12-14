@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runNode } from './helpers';
 
-// These tests load the built package by its own name, so they need `yarn build` first (the CI order, and prepublishOnly).
+// These tests load the built package by its own name, so `pnpm test` rebuilds dist/ in pretest.
 
 test('exports exactly the public API', () => {
   const server = require('@kldzj/env') as Record<string, unknown>;

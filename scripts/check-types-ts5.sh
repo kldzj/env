@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks that the published package's .d.ts files compile on TypeScript 5: on 5.0, the oldest version we support, and on
-# the newest 5.9 (`yarn test:types` checks the repo's own TypeScript). Each version compiles test-types/parse-env.ts and
+# the newest 5.9 (`pnpm test:types` checks the repo's own TypeScript). Each version compiles test-types/parse-env.ts and
 # test-types/public.ts both with moduleResolution nodenext (reads `exports`) and with the old `node` resolution (reads
-# `typesVersions`, which is what makes `@kldzj/env/public` resolve there). Needs a built package: run `yarn build` first.
+# `typesVersions`, which is what makes `@kldzj/env/public` resolve there). Needs a built package: run `pnpm build` first.
 #
 # test-types/schemas.ts is left out on purpose: zod 4 and arktype need a newer TypeScript than 5.0.
 set -euo pipefail
@@ -13,7 +13,7 @@ ts59="${TS59_VERSION:-5.9.3}"
 # The newest @types/node on the 22 line that passes its own checks on TypeScript 5.0 (22.20.0 and later do not). We
 # deliberately do not set skipLibCheck, because that would also skip our own .d.ts files, which are what this script is here to check.
 types_node="${TYPES_NODE_VERSION:-22.19.21}"
-# The zod that test-types/public.ts imports: the version in yarn.lock, so a new zod release cannot change the result.
+# The zod that test-types/public.ts imports: the version in pnpm-lock.yaml, so a new zod release cannot change the result.
 zod="${ZOD_VERSION:-4.6.7}"
 
 scratch="${RUNNER_TEMP:-$HOME/.cache/claude-scratch}"

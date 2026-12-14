@@ -1,4 +1,4 @@
-// Compiled by `yarn test:types`, never run. Imports the package by its own name, so it checks the built .d.ts files.
+// Compiled by `pnpm test:types`, never run. Imports the package by its own name, so it checks the built .d.ts files.
 import * as z from 'zod';
 import { EnvError, parsePublicEnv, type CheckedPublicDefinition, type EnvCheck, type ParsedPublicEnv, type ParsePublicEnvOptions, type PublicEntry, type PublicEnvDefinition, type PublicVarDefinition } from '@kldzj/env/public';
 import { EnvError as ServerEnvError, parseEnv, type EnvCheck as ServerEnvCheck, type EnvDefinition, type VarDefinition } from '@kldzj/env';
@@ -47,7 +47,52 @@ const publicDefinition = {
 declare const loaded: Record<string, string>;
 const page = parsePublicEnv(publicDefinition, { env: viteEnv });
 const config = parsePublicEnv(publicDefinition, { env: loaded });
+// Vite's strictImportMetaEnv removes the index signature from this interface.
+interface StrictViteEnv {
+  readonly MODE: string;
+  readonly DEV: boolean;
+  readonly VITE_API_URL: string;
+  readonly VITE_DEBUG?: string;
+}
+declare const strictEnv: StrictViteEnv;
+const strictPage = parsePublicEnv(publicDefinition, { env: strictEnv });
+const strictExplicit = parsePublicEnv<typeof publicDefinition, StrictViteEnv>(publicDefinition, { env: strictEnv });
+const strictOptions: ParsePublicEnvOptions<typeof publicDefinition, StrictViteEnv> = { env: strictEnv };
+const strictFromOptions = parsePublicEnv(publicDefinition, strictOptions);
+declare const records: Record<string, string> | Record<string, number>;
+declare const named: { A: string } | { B: string };
+declare const mixed: StrictViteEnv | Record<string, string>;
+const fromRecords = parsePublicEnv(publicDefinition, { env: records });
+const fromNamed = parsePublicEnv({ A: { type: 'string', default: 'a' } }, { env: named });
+const fromMixed = parsePublicEnv(publicDefinition, { env: mixed });
+export function readPublic<S extends Record<string, unknown>>(env: S) {
+  return parsePublicEnv<typeof publicDefinition, Record<string, unknown>>(publicDefinition, { env });
+}
+export function readTuple<S extends Record<string, unknown>>(env: S) {
+  return parsePublicEnv({ A: [env.A, { type: 'string' }] }, { env });
+}
+export function publicFlags<B extends boolean, T extends string>(optional: B, value: T) {
+  return parsePublicEnv({
+    FLAG: { type: 'boolean', optional },
+    NAME: [undefined, { type: 'string', optional: true, default: value }],
+  }, { env: {} });
+}
+const publicFlagsSet = publicFlags(true, 'test');
+const publicFlagsRequired = publicFlags(false, 'test');
+export type PublicFlags = [
+  Expect<Equals<typeof publicFlagsSet.FLAG, boolean | undefined>>,
+  Expect<Equals<typeof publicFlagsRequired.FLAG, boolean>>,
+  Expect<Equals<typeof publicFlagsSet.NAME, string>>,
+];
 export type ViteRecipe = [
+  Expect<Equals<typeof strictPage, typeof page>>,
+  Expect<Equals<typeof strictExplicit, typeof page>>,
+  Expect<Equals<typeof strictFromOptions, typeof page>>,
+  Expect<Equals<typeof fromRecords, typeof page>>,
+  Expect<Equals<typeof fromNamed.A, string>>,
+  Expect<Equals<typeof fromMixed, typeof page>>,
+  Expect<Equals<ReturnType<typeof readPublic>, typeof page>>,
+  Expect<Equals<ReturnType<typeof readTuple>, { readonly A: string }>>,
   Expect<Equals<typeof page, typeof config>>,
   Expect<Equals<typeof page, { readonly VITE_API_URL: string; readonly VITE_DEBUG: boolean }>>,
 ];
@@ -63,6 +108,24 @@ export type ViteLists = Expect<Equals<typeof viteLists, { readonly VITE_PORTS: n
 // @ts-expect-error an item is never secret either
 parsePublicEnv({ VITE_PORTS: { type: 'list', item: { type: 'port', secret: true } } }, { env: viteEnv });
 export const options: ParsePublicEnvOptions = { env: { A: 'a', B: undefined, C: 1 } };
+export const indexed: unknown = options.env?.['D'];
+// @ts-expect-error a primitive is not a variable source
+parsePublicEnv(publicDefinition, { env: 'no' });
+// @ts-expect-error a list of values is not a variable source
+parsePublicEnv(publicDefinition, { env: ['value'] });
+// @ts-expect-error a function returning variables is not the variables themselves
+parsePublicEnv(publicDefinition, { env: () => strictEnv });
+// @ts-expect-error a promise must be awaited before use
+parsePublicEnv(publicDefinition, { env: Promise.resolve(strictEnv) });
+// @ts-expect-error Map entries are not named properties
+parsePublicEnv(publicDefinition, { env: new Map<string, string>() });
+declare const sometimesList: { A: string } | string[];
+// @ts-expect-error every source in the union has to be a variable source
+parsePublicEnv(publicDefinition, { env: sometimesList });
+type PartialSource = Partial<{ VITE_DEBUG: string }>;
+declare const sometimesPromise: PartialSource | Promise<PartialSource>;
+// @ts-expect-error optional keys on the object must not hide an unawaited promise in the union
+parsePublicEnv(publicDefinition, { env: sometimesPromise });
 // @ts-expect-error no onError: browser code cannot exit
 parsePublicEnv({ A: { type: 'string' } }, { env: {}, onError: 'exit' });
 // @ts-expect-error no skip: public values are built into the code, so they exist at build time
@@ -113,6 +176,15 @@ export type Level = Expect<Equals<typeof level.LEVEL, 'debug' | 'info'>>;
 parsePublicEnv({ LEVEL: { type: 'enum', values: ['debug', 'info'], default: 'verbose' } }, { env: {} });
 // @ts-expect-error the same in a tuple
 parsePublicEnv({ LEVEL: ['info', { type: 'enum', values: ['debug', 'info'], default: 'verbose' }] });
+parsePublicEnv({
+  LEVEL: ['info', {
+    type: 'enum',
+    values: ['debug', 'info'],
+    optional: true,
+    // @ts-expect-error only the invalid default should be flagged
+    default: 'verbose',
+  }],
+});
 // the check leaves the other variables' inference alone
 const checked = parsePublicEnv({
   WHEN: ['2020-01-01', { parser: (value) => new Date(value) }],
@@ -237,6 +309,18 @@ declare const entry: PublicEntry;
 parsePublicEnv({ A: entry });
 // an entry that is a union of two kinds written in the call, in a tuple and in a plain definition (see parse-env.ts)
 declare const cond: boolean;
+const maybePort = { type: 'port', ...(cond ? { optional: true } : {}) } as const satisfies PublicVarDefinition;
+const fromSpread = parsePublicEnv(
+  { PLAIN: maybePort, TUPLE: [undefined, maybePort], FALLBACK: { ...maybePort, default: 8080 } },
+  { env: {} },
+);
+export type FromSpread = [
+  Expect<Equals<typeof fromSpread.PLAIN, number | undefined>>,
+  Expect<Equals<typeof fromSpread.TUPLE, number | undefined>>,
+  Expect<Equals<typeof fromSpread.FALLBACK, number>>,
+];
+// @ts-expect-error an optional variable may be absent from the source
+fromSpread.PLAIN.toFixed();
 const conditional = parsePublicEnv(
   {
     LIST_OR_STRING: [process.env.A, cond ? { type: 'list', separator: ';' } : { type: 'string' }],

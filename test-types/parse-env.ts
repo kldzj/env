@@ -1,4 +1,4 @@
-// Compiled by `yarn test:types`, never run. Imports the package by its own name, so it checks the built .d.ts files.
+// Compiled by `pnpm test:types`, never run. Imports the package by its own name, so it checks the built .d.ts files.
 import {
   EnvError,
   parseEnv,
@@ -159,12 +159,56 @@ const widened = parseEnv({
 });
 export type Widened = [Expect<Equals<typeof widened.AT, Date | 'now'>>, Expect<Equals<typeof widened.COUNT, number>>];
 
-// a definition annotated with the exported types is accepted
+// A broad annotation allows optional: true. 'satisfies' checks the same interface and keeps the literal type.
 const startVar: ParserVar<Date> = { parser: (value) => new Date(value) };
-const annotated = parseEnv({ START: startVar, PORT: { type: 'port' } satisfies PortVar });
+const annotated = parseEnv({
+  START: startVar,
+  END: { parser: (value) => new Date(value) } satisfies ParserVar<Date>,
+  PORT: { type: 'port' } satisfies PortVar,
+});
 export type Annotated = [
-  Expect<Equals<typeof annotated.START, Date>>,
+  Expect<Equals<typeof annotated.START, Date | undefined>>,
+  Expect<Equals<typeof annotated.END, Date>>,
   Expect<Equals<typeof annotated.PORT, number>>,
+];
+
+const flags = maybe ? { optional: true } as const : {};
+const spread = {
+  PORT: { type: 'port', ...(maybe ? { optional: true } : {}) },
+  USER: { type: 'string', ...(maybe ? { optional: false } as const : {}) },
+  LEVEL: { type: 'enum', values: ['info', 'debug'], ...flags },
+  LIST: { type: 'list', item: { type: 'integer' }, ...flags, default: [1] },
+  IDS: { type: 'list', item: { type: 'integer' }, ...(maybe ? { optional: true } : {}), default: [1] },
+  START: { parser: (value: string) => new Date(value), ...flags },
+  END: { type: 'integer', optional: true, ...(maybe ? { default: 42 } : {}) },
+} as const satisfies EnvDefinition;
+const fromSpread = parseEnv(spread, { env: {} });
+export type FromSpread = [
+  Expect<Equals<typeof fromSpread.PORT, number | undefined>>,
+  Expect<Equals<typeof fromSpread.USER, string>>,
+  Expect<Equals<typeof fromSpread.LEVEL, 'info' | 'debug' | undefined>>,
+  // TS 5 keeps the flags union as number[] | number[]. Both members must be indexable, with number items.
+  Expect<Equals<typeof fromSpread.LIST[number], number>>,
+  Expect<Equals<typeof fromSpread.IDS, number[]>>,
+  Expect<Equals<typeof fromSpread.START, Date | undefined>>,
+  Expect<Equals<typeof fromSpread.END, number | undefined>>,
+];
+export const numbers: number[] = fromSpread.LIST;
+// @ts-expect-error a conditional optional flag can leave the variable unset
+fromSpread.PORT.toFixed();
+
+export function genericFlags<B extends boolean, T extends string>(optional: B, value: T) {
+  return parseEnv({
+    FLAG: { type: 'boolean', optional },
+    NAME: { type: 'string', optional: true, default: value },
+  });
+}
+const flagsSet = genericFlags(true, 'test');
+const flagsRequired = genericFlags(false, 'test');
+export type GenericFlags = [
+  Expect<Equals<typeof flagsSet.FLAG, boolean | undefined>>,
+  Expect<Equals<typeof flagsRequired.FLAG, boolean>>,
+  Expect<Equals<typeof flagsSet.NAME, string>>,
 ];
 
 // the result type is exported for annotations, and its keys are readonly
@@ -194,6 +238,15 @@ const level = parseEnv({ LOG_LEVEL: { type: 'enum', values: ['debug', 'info'], d
 export type EnumDefault = Expect<Equals<typeof level.LOG_LEVEL, 'debug' | 'info'>>;
 // @ts-expect-error 'verbose' is not one of the values
 parseEnv({ LOG_LEVEL: { type: 'enum', values: ['debug', 'info'], default: 'verbose' } });
+parseEnv({
+  LOG_LEVEL: {
+    type: 'enum',
+    values: ['debug', 'info'],
+    optional: true,
+    // @ts-expect-error only the invalid default should be flagged
+    default: 'verbose',
+  },
+});
 const LEVELS = ['debug', 'info', 'warn'] as const;
 // @ts-expect-error also with values declared elsewhere
 parseEnv({ LOG_LEVEL: { type: 'enum', values: LEVELS, default: 'trace' } });
@@ -356,8 +409,7 @@ const unknownKeyMixed = parseEnv({
 });
 export const unknownKeyStart = unknownKeyMixed.START;
 
-// still compiling next to the check: wide definitions, annotated variables, unions, wrappers (an annotation keeps only
-// the interface's types, so an annotated optional variable is typed without `| undefined`)
+// still compiling next to the check: wide definitions, annotated variables, unions and wrappers
 declare const wideDefinition: EnvDefinition;
 export const fromWideDefinition = parseEnv(wideDefinition);
 export function loadWide(definition: EnvDefinition) {
@@ -374,8 +426,8 @@ const unions = parseEnv({
   LIST_OR_ENUM: listOrEnum,
 });
 export type Unions = [
-  Expect<Equals<typeof unions.STRING_OR_PARSER, string | number>>,
-  Expect<Equals<typeof unions.LIST_OR_ENUM, string[] | 'a' | 'b'>>,
+  Expect<Equals<typeof unions.STRING_OR_PARSER, string | number | undefined>>,
+  Expect<Equals<typeof unions.LIST_OR_ENUM, string[] | 'a' | 'b' | undefined>>,
 ];
 // an entry that is a union of two kinds written in the call: TypeScript gives each member the other's keys as
 // optional `undefined` (here `separator?: undefined` on the string), which neither choose the member's kind (a
@@ -419,10 +471,10 @@ const annotatedVars = parseEnv(
   { env: {} },
 );
 export type AnnotatedVars = [
-  Expect<Equals<typeof annotatedVars.S, string>>,
-  Expect<Equals<typeof annotatedVars.L, string[]>>,
-  Expect<Equals<typeof annotatedVars.E, 'x' | 'y'>>,
-  Expect<Equals<typeof annotatedVars.P, number>>,
+  Expect<Equals<typeof annotatedVars.S, string | undefined>>,
+  Expect<Equals<typeof annotatedVars.L, string[] | undefined>>,
+  Expect<Equals<typeof annotatedVars.E, 'x' | 'y' | undefined>>,
+  Expect<Equals<typeof annotatedVars.P, number | undefined>>,
   Expect<Equals<typeof annotatedVars.SEP, string[]>>,
 ];
 const satisfiesVars = parseEnv({

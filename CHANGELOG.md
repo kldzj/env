@@ -4,11 +4,31 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package uses
 [Semantic Versioning](https://semver.org/).
 
-## 2.0.0 — unreleased
+## 2.0.0 — 2026-12-15
+
+`parseEnv` checks your app's environment at startup. It returns a frozen, typed object or throws one `EnvError`
+listing every problem, including rules that depend on several variables.
+
+- Use built-in types for ports, URLs, lists and more, or pass a Standard Schema validator such as Zod or Valibot.
+- Mark a variable `secret: true` to [mask its value](https://github.com/kldzj/env/blob/v2.0.0/README.md#secrets)
+  in `EnvError` reports.
+- Use `parsePublicEnv` from `@kldzj/env/public` for browser code in Next.js and Vite.
+
+Requires Node.js 22 or later and, for the types, TypeScript 5.0 or later. No runtime dependencies.
+[Quick start](https://github.com/kldzj/env/blob/v2.0.0/README.md#quick-start)
+
+### Fixed since 2.0.0-rc.3
+
+- `parseEnv` and `parsePublicEnv` include `undefined` in the result type when a conditional spread can set
+  `optional: true` and there is no definite default. This also applies to annotations such as `StringVar` that
+  allow the flag. Use `satisfies StringVar` to keep the literal definition's type.
+- `parsePublicEnv` accepts Vite's `import.meta.env` with `strictImportMetaEnv` enabled.
+
+## 2.0.0-rc.3 — 2026-12-09
 
 A rewrite. v2 checks your variables instead of converting them, reports every problem in one error, and keeps secrets
 out of it. Correct v1 definitions still compile;
-[Migrating from v1](https://github.com/kldzj/env#migrating-from-v1) shows what to change.
+[Migrating from v1](https://github.com/kldzj/env/blob/v2.0.0-rc.3/README.md#migrating-from-v1) shows what to change.
 
 ### Highlights
 
