@@ -161,7 +161,7 @@ parsePublicEnv({ A: ['a', { schema: z.string(), secret: true }] });
 // @ts-expect-error nor with a parser
 parsePublicEnv({ A: { parser: (value) => value, secret: true } }, { env: {} });
 export const notSecret: PublicVarDefinition = { type: 'string', secret: undefined };
-// a PublicVarDefinition is a parseEnv definition too, as in rc.1: its secret is never, not a message
+// a PublicVarDefinition is a parseEnv definition too; its secret is never, not a message
 const publicPort: PublicVarDefinition = { type: 'port', default: 80 };
 export const serverFromPublic = parseEnv({ A: publicPort }, { env: {} });
 export const publicAsVar: VarDefinition = publicPort;

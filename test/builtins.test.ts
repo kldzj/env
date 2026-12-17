@@ -208,7 +208,7 @@ test('a connection string with several hosts says so', () => {
   ] as const) {
     reject(t('url'), raw, `${shown} ${SEVERAL}`);
   }
-  // the parser takes a comma inside a host, as rc.2 did: hosts listed without their ports pass
+  // the URL parser takes a comma as part of the host, so these pass as one host
   accept(t('url'), 'mongodb://db1,db2/app', 'mongodb://db1,db2/app');
   accept(t('url'), 'mongodb://u:p@h1,h2:27017/db', 'mongodb://u:p@h1,h2:27017/db');
   // libpq's socket form has a user and no host

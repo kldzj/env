@@ -316,7 +316,7 @@ describe("a secret schema's or parser's message is shown, made safe", () => {
     assert.equal(issueOf({ schema, secret: true }, 'hunter2'), 'has a schema that returned a promise (an async schema, or a function in it that threw); only synchronous schemas are supported');
   });
 
-  test('without secret, the message is shown as before', () => {
+  test('without secret, the message is shown in full', () => {
     const err = envError(() =>
       parseEnv({ A: v.pipe(v.string(), v.email()), B: { parser: throwing((value) => `bad: ${value}`) } }, { env: { A: 'hunter2', B: 'hunter2' } }),
     );

@@ -4,17 +4,15 @@ Read environment variables into a typed, checked object when your app starts. De
 built-in type such as `{ type: 'port', default: 3000 }` or with a zod, valibot or arktype schema. `parseEnv` returns a
 frozen object whose types follow from that description, or throws one error that lists every problem.
 
-- **Any schema library, and no dependency on it.** zod, valibot, arktype or any other
-  [Standard Schema](https://github.com/standard-schema/standard-schema) validator can check a variable. This package
-  depends on none of them.
-- **Short built-in types.** Numbers, ports, URLs, booleans, enums, lists and JSON need no schema library at all.
-- **Every problem at once, secrets kept out of errors.** A missing variable, a bad port, an invalid URL and a broken
-  rule across variables ("production needs `SITE_URL`") are reported together. For a variable marked `secret`, the
-  error says what is wrong without quoting the value, and masks it where a schema's, parser's or rule's own message
-  repeats it ([what is masked](#secrets)).
-- **Public variables written once.** For browser code in Next.js, each variable is one line,
-  `[process.env.NEXT_PUBLIC_X, definition]`, and outside production a check catches a line that reads the wrong
-  variable. In Vite, pass `import.meta.env` as a whole.
+- zod, valibot, arktype or any other [Standard Schema](https://github.com/standard-schema/standard-schema) validator
+  can check a variable, and this package depends on none of them.
+- Numbers, ports, URLs, booleans, enums, lists and JSON have built-in types that need no schema library.
+- A missing variable, a bad port, an invalid URL and a broken rule across variables ("production needs `SITE_URL`")
+  are reported together. For a variable marked `secret`, the error says what is wrong without quoting the value, and
+  masks it where a schema's, parser's or rule's own message repeats it ([what is masked](#secrets)).
+- For browser code in Next.js, each public variable is one line, `[process.env.NEXT_PUBLIC_X, definition]`, and
+  outside production a check catches a line that reads the wrong variable. In Vite, pass `import.meta.env` as a
+  whole.
 
 Node.js 22 or later · no dependencies · TypeScript 5.0 or later · zod, valibot, arktype or any Standard Schema
 validator ([requirements](#requirements))
